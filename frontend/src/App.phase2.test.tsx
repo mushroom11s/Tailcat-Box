@@ -50,8 +50,9 @@ describe("phase 2 files and burn", () => {
 
     const file = new File([Uint8Array.from([1, 2, 3, 4])], "pic.png", { type: "image/png" });
     fireEvent.drop(window, { dataTransfer: { files: [file], types: ["Files"] } });
-    expect(await screen.findByText("This peer can't resume, so the whole file is sent again.")).toBeTruthy();
     expect(await screen.findByRole("img", { name: "pic.png" })).toBeTruthy();
+    expect(screen.queryByText("This peer can't resume, so the whole file is sent again.")).toBeNull();
+    expect(screen.queryByText(/\d+ \/ \d+/)).toBeNull();
   });
 
   it("uses the burn badge when the peer advertises burn", async () => {
@@ -123,6 +124,31 @@ describe("phase 2 files and burn", () => {
     expect(onDiscard).toHaveBeenCalledWith("burn-1");
   });
 
+  it("burns the sender's copy on the same countdown", async () => {
+    vi.useFakeTimers();
+    const onDiscard = vi.fn().mockResolvedValue(undefined);
+    render(
+      <LocaleProvider>
+        <ChatPage
+          address="tc:room"
+          peer="tc:peer"
+          messages={[{ ...burnedText, id: "out-1", direction: "out", body: "mine" }]}
+          roomError=""
+          onConnect={vi.fn()}
+          onSend={vi.fn()}
+          onDiscard={onDiscard}
+          onRetry={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+    expect(screen.getByText("mine")).toBeTruthy();
+    expect(screen.getByText("3")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3500);
+    });
+    expect(onDiscard).toHaveBeenCalledWith("out-1");
+  });
+
   it("shows resume progress and Resend on a failed transfer", () => {
     render(
       <LocaleProvider>
@@ -148,9 +174,33 @@ describe("phase 2 files and burn", () => {
         />
       </LocaleProvider>,
     );
-    expect(screen.getByText("32 / 40")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Resend" })).toBeTruthy();
+    expect(screen.queryByText("32 / 40")).toBeNull();
+    const resend = screen.getByRole("button", { name: "Resend" });
+    expect(resend.querySelector("svg")).toBeTruthy();
+    expect(resend.textContent).toBe("");
     expect(screen.getByText("Could not reach peer. Check the address and that they are online.")).toBeTruthy();
+  });
+
+  it("shows the peer avatar beside an incoming file while it is still sending", () => {
+    const { container } = render(
+      <LocaleProvider>
+        <ChatPage
+          address="tc:room"
+          peer="tc:peer"
+          messages={[]}
+          transfers={[
+            { id: "in-1", offset: 4, size: 40, mode: "resume", status: "active", name: "shot.png", dir: "in" },
+            { id: "out-1", offset: 4, size: 40, mode: "resume", status: "active", name: "mine.png", dir: "out" },
+          ]}
+          roomError=""
+          onConnect={vi.fn()}
+          onSend={vi.fn()}
+          onRetry={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+    expect(container.querySelectorAll(".chat-msg.in .chat-avatar")).toHaveLength(1);
+    expect(container.querySelector(".chat-msg.out .chat-avatar")).toBeNull();
   });
 
   it("shows the save warning on a burned file", async () => {

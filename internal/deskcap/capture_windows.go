@@ -35,6 +35,7 @@ const (
 	smCXVirtualScreen = 78
 	smCYVirtualScreen = 79
 	srccopy           = 0x00CC0020
+	captureblt        = 0x40000000
 	cursorShowing     = 0x00000001
 	diNormal          = 0x0003
 )
@@ -63,6 +64,12 @@ type cursorInfo struct {
 	Flags   uint32
 	HCursor uintptr
 	Pt      point
+}
+
+// coord keeps a negative virtual-screen origin sign-extended. A plain
+// uintptr conversion zero-extends and BitBlt then copies empty pixels.
+func coord(v int32) uintptr {
+	return uintptr(int64(v))
 }
 
 func metric(n int) int32 {
@@ -105,7 +112,7 @@ func grab() (image.Image, error) {
 	old, _, _ := procSelectObject.Call(mem, bmp)
 	defer procSelectObject.Call(mem, old)
 
-	ok, _, _ := procBitBlt.Call(mem, 0, 0, uintptr(w), uintptr(h), hdc, uintptr(x), uintptr(y), srccopy)
+	ok, _, _ := procBitBlt.Call(mem, 0, 0, uintptr(w), uintptr(h), hdc, coord(x), coord(y), srccopy|captureblt)
 	if ok == 0 {
 		return nil, errors.New("desktop capture failed")
 	}
@@ -120,6 +127,13 @@ func grab() (image.Image, error) {
 		Planes:   1,
 		BitCount: 32,
 	}
+	_, _, _ = procGetDIBits.Call(mem, bmp, 0, uintptr(h), 0, uintptr(unsafe.Pointer(&hdr)), 0)
+	hdr.Size = uint32(unsafe.Sizeof(bitmapInfoHeader{}))
+	hdr.Width = w
+	hdr.Height = -h
+	hdr.Planes = 1
+	hdr.BitCount = 32
+	hdr.Compression = 0
 	got, _, _ := procGetDIBits.Call(mem, bmp, 0, uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&hdr)), 0)
 	if got == 0 {
 		return nil, errors.New("desktop capture failed")
@@ -147,5 +161,5 @@ func drawCursor(mem uintptr, originX, originY int32) {
 	}
 	dx := info.Pt.X - originX
 	dy := info.Pt.Y - originY
-	_, _, _ = procDrawIconEx.Call(mem, uintptr(dx), uintptr(dy), info.HCursor, 0, 0, 0, 0, diNormal)
+	_, _, _ = procDrawIconEx.Call(mem, coord(dx), coord(dy), info.HCursor, 0, 0, 0, 0, diNormal)
 }

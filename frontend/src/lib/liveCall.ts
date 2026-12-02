@@ -1,4 +1,8 @@
-export const iceServers: RTCIceServer[] = [{ urls: "stun:stun.l.google.com:19302" }];
+export const iceServers: RTCIceServer[] = [
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:stun.miwifi.com:3478" },
+  { urls: "stun:stun.l.google.com:19302" },
+];
 export const gatherTimeoutMs = 5000;
 
 export const micDeniedError = "Microphone access was denied.";
@@ -182,8 +186,17 @@ export function createLiveCall(options: Options): LiveCall {
       }
       try {
         return await media.getDisplayMedia({ video: true, audio: true });
-      } catch {
-        throw new Error(screenDeniedError);
+      } catch (err) {
+        // A cancel stops here. A failure to capture system audio (common on
+        // Windows) must not throw the screen away — ask again for video only.
+        if (shareCancelled(err)) {
+          throw new Error(screenDeniedError);
+        }
+        try {
+          return await media.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+        } catch {
+          throw new Error(screenDeniedError);
+        }
       }
     }
     if (typeof media.getUserMedia !== "function") {
@@ -671,6 +684,11 @@ function failureText(err: unknown): string {
     return err.message;
   }
   return liveMediaError;
+}
+
+function shareCancelled(err: unknown): boolean {
+  const name = typeof err === "object" && err !== null ? String((err as { name?: unknown }).name ?? "") : "";
+  return name === "NotAllowedError" || name === "AbortError";
 }
 
 function missingDevice(err: unknown): boolean {

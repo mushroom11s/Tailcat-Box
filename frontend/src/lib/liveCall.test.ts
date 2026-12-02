@@ -160,7 +160,7 @@ function setup(extra?: {
 }
 
 describe("live WebRTC signaling", () => {
-  it("sends one voice offer after ICE gathering completes, with only the Google STUN server", async () => {
+  it("sends one voice offer after ICE gathering completes, with the public STUN servers", async () => {
     const { call, sent } = setup();
     await call.start("voice");
     expect(sent).toHaveLength(1);
@@ -195,6 +195,24 @@ describe("live WebRTC signaling", () => {
     screen.getVideoTracks()[0]?.end();
     await vi.waitFor(() => expect(sent.at(-1)?.type).toBe("rtc-hangup"));
     expect(call.snapshot().phase).toBe("idle");
+    expect(call.snapshot().error).toBe("");
+  });
+
+  it("retries screen share without audio when system audio is unavailable", async () => {
+    const picture = fakeStream(["video"]);
+    const getDisplayMedia = vi.fn(async (constraints: MediaStreamConstraints) => {
+      if (constraints.audio) {
+        const err = new Error("audio");
+        err.name = "NotSupportedError";
+        throw err;
+      }
+      return picture as unknown as MediaStream;
+    });
+    const { call, sent } = setup({ getDisplayMedia });
+    await call.start("screen");
+    expect(getDisplayMedia).toHaveBeenCalledTimes(2);
+    expect(getDisplayMedia).toHaveBeenLastCalledWith({ video: { frameRate: { ideal: 15 } }, audio: false });
+    expect(sent[0]?.mode).toBe("screen");
     expect(call.snapshot().error).toBe("");
   });
 

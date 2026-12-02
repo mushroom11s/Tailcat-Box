@@ -28,6 +28,7 @@ import (
 	"github.com/mushroom11s/tailcat-box/internal/migrate"
 	"github.com/mushroom11s/tailcat-box/internal/notify"
 	"github.com/mushroom11s/tailcat-box/internal/remote"
+	"github.com/mushroom11s/tailcat-box/internal/screenwin"
 	"github.com/mushroom11s/tailcat-box/internal/service"
 	"github.com/mushroom11s/tailcat-box/internal/session"
 	"github.com/mushroom11s/tailcat-box/internal/settings"
@@ -248,7 +249,13 @@ func NewApp() *App {
 	svc := service.New(ad)
 	rooms := chat.NewManager(chatAd, chatDataDir())
 	shares := miao.New(chatAd, miaoDataDir())
-	desk := remote.New(chatAd)
+	// Remote gets its own Tailcat stack. A chat room then cannot reset or
+	// block a remote visit by sharing the room map, lock, or relay settings.
+	remoteAd := chatAd
+	if !strings.EqualFold(os.Getenv("TAILCAT_ADAPTER"), "fake") {
+		remoteAd = adapter.NewReal()
+	}
+	desk := remote.New(remoteAd)
 	settingsStore := newSettingsStore()
 	if n := settingsStore.ChunkStreams(); n > 0 {
 		miao.SetChunkStreams(n)
@@ -310,6 +317,7 @@ func miaoDataDir() string {
 // so we can call the runtime methods.
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	screenwin.Attach(ctx)
 	linuxwebview.EnableMedia()
 	runtime.OnNotificationResponse(ctx, a.onNotification)
 	a.tray = tray.New(a.showWindow, a.quitApp, a.activeSessionCount)
@@ -1002,6 +1010,33 @@ func (a *App) RestartChatRoom(roomID string, keyName string) (session.Session, e
 	return sess, err
 }
 
+// SetChatRelay restarts this room on another relay.
+// The token is "", "region:<code>", or "scan:<id>". The room keeps its key.
+func (a *App) SetChatRelay(roomID string, token string) (session.Session, error) {
+	if strings.TrimSpace(roomID) == "" {
+		return session.Session{}, chat.ErrNoRoom
+	}
+	key, ok := a.rooms.KeyName(roomID)
+	if !ok {
+		return session.Session{}, chat.ErrUnknownRoom
+	}
+	opts, err := a.chatOpts(key)
+	if err != nil {
+		return session.Session{}, err
+	}
+	net, err := a.remoteRelayNet(token)
+	if err != nil {
+		return session.Session{}, err
+	}
+	opts.Region = net.Region
+	opts.DERPMapURL = net.DERPMapURL
+	sess, err := a.rooms.Restart(roomID, opts)
+	if sess.ID != "" {
+		return sess, nil
+	}
+	return sess, err
+}
+
 func (a *App) StopChatRoom(roomID string) error {
 	return a.rooms.Stop(roomID)
 }
@@ -1233,14 +1268,48 @@ func remoteToken() (string, error) {
 }
 
 // ConnectRemote asks the computer at address for control.
-func (a *App) ConnectRemote(address, mode string) (remote.View, error) {
-	if a.remote == nil {
+// keyName is the saved key this computer presents, so the other side sees a stable address.
+func (a *App) ConnectRemote(address, mode, keyName string) (remote.View, error) {
+	a.remoteMu.Lock()
+	defer a.remoteMu.Unlock()
+	if a.remote == nil || a.keys == nil {
 		return remote.View{}, fmt.Errorf("remote control is not available")
+	}
+	name := strings.TrimSpace(keyName)
+	if name == "" {
+		return remote.View{}, fmt.Errorf("Choose a server key.")
+	}
+	if a.roomUsesKey(name) {
+		return remote.View{}, fmt.Errorf("That key is already listening in a chat room.")
+	}
+	if a.portUsesKey(name) {
+		return remote.View{}, fmt.Errorf("That key is already listening on a port serve.")
+	}
+	raw, err := a.keys.ReadRaw(name)
+	if err != nil {
+		return remote.View{}, err
+	}
+	var meta struct {
+		Client bool `json:"Client"`
+	}
+	_ = json.Unmarshal(raw, &meta)
+	if meta.Client {
+		return remote.View{}, fmt.Errorf("Choose a server key.")
+	}
+	material, err := roomKeyMaterial(raw)
+	if err != nil {
+		return remote.View{}, err
 	}
 	if a.svc != nil {
 		a.remote.SetNetwork(a.svc.NetworkOpts())
 	}
-	return a.remote.Connect(address, mode)
+	view, err := a.remote.Connect(address, mode, material)
+	if err != nil {
+		a.remoteKey = ""
+		return remote.View{}, err
+	}
+	a.remoteKey = name
+	return view, nil
 }
 
 // AllowRemote lets the current request see this screen and use the keyboard and mouse.
@@ -1292,6 +1361,22 @@ func (a *App) SendRemoteSignal(metaJSON string) error {
 		return fmt.Errorf("remote control is not available")
 	}
 	return a.remote.SendSignal(metaJSON)
+}
+
+// SendRemoteFrame sends one desktop JPEG to the computer that is controlling this screen.
+func (a *App) SendRemoteFrame(jpeg string) {
+	if a.remote == nil {
+		return
+	}
+	a.remote.SendFrame(jpeg)
+}
+
+// SendRemotePing measures the live connection. The host echoes the id.
+func (a *App) SendRemotePing(id string) {
+	if a.remote == nil {
+		return
+	}
+	a.remote.SendPing(id)
 }
 
 // SendRemoteInput sends one pointer or key event to the computer being controlled.

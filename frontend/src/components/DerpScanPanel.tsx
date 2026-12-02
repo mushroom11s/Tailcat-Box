@@ -8,6 +8,7 @@ import {
   exportRelayShare,
   importRelayShare,
   parseDerpEvent,
+  probeDerp,
   refreshDerpQuotas,
   removeDerpKey,
   relayLabel,
@@ -232,6 +233,10 @@ export default function DerpScanPanel({ customMap }: { customMap: boolean }) {
       await setDerpAuto(auto);
       return scanDerp();
     }).catch(() => undefined);
+  }
+
+  function probe() {
+    void act(() => probeDerp()).catch(() => undefined);
   }
 
   function refreshQuota() {
@@ -482,6 +487,14 @@ export default function DerpScanPanel({ customMap }: { customMap: boolean }) {
             <button className="btn" type="button" disabled={scanning || customMap} onClick={scan}>
               {t("derpScanNow")}
             </button>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              disabled={busy || scanning || Boolean(st?.probing) || customMap || candidates.length === 0}
+              onClick={probe}
+            >
+              {st?.probing ? t("derpProbing") : t("derpProbe")}
+            </button>
             {st?.mode === "scan" ? (
               <button
                 className="btn btn-ghost"
@@ -512,7 +525,7 @@ export default function DerpScanPanel({ customMap }: { customMap: boolean }) {
                       <span className="derp-latency">
                         <span className={latencyDotClass(c.latencyMs)} aria-hidden="true" />
                         <span className="pill derp-ms">
-                          {t("derpLatency").replace("{ms}", String(c.latencyMs))}
+                          {c.latencyMs > 0 ? t("derpLatency").replace("{ms}", String(c.latencyMs)) : t("derpDown")}
                         </span>
                       </span>
                       {active ? (

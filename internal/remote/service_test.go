@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mushroom11s/tailcat-box/internal/adapter"
+	"github.com/mushroom11s/tailcat-box/internal/chat"
 )
 
 type tape struct {
@@ -57,7 +58,7 @@ func TestAllowThenInjectAndTrustIsNotImplied(t *testing.T) {
 		t.Fatalf("host=%+v", hostView)
 	}
 
-	guestView, err := guest.Connect(hostView.Code, "assist")
+	guestView, err := guest.Connect(hostView.Code, "assist", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,10 +109,93 @@ func TestAllowThenInjectAndTrustIsNotImplied(t *testing.T) {
 		t.Fatalf("tape=%+v", ink)
 	}
 
+	code := hostView.Code
 	guest.End()
-	ended := waitState(t, hostEvents, "ended")
-	if ended.State != "ended" {
-		t.Fatalf("ended=%+v", ended)
+	if got := guest.Current(); got.State == "live" || got.State == "waiting" {
+		t.Fatalf("end waited instead of finishing locally: %+v", got)
+	}
+	still := waitState(t, hostEvents, "listening")
+	if still.Code != code || still.Address != hostView.Address {
+		t.Fatalf("host code dropped after the guest left: %+v", still)
+	}
+}
+
+func TestReconnectWhileLiveIsNotDeclined(t *testing.T) {
+	fake := adapter.NewFake()
+	host := New(fake)
+	guest := New(fake)
+	hostEvents := collect(t, host)
+	guestEvents := collect(t, guest)
+	hostView, err := host.StartHost("", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guest.Connect(hostView.Code, "desk", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, hostEvents, "incoming")
+	if err := host.Allow(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, guestEvents, "live")
+	if _, err := guest.Connect(hostView.Code, "desk", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		got := host.Current()
+		return got.State == "incoming" && got.Error == ""
+	})
+	if err := host.Allow(); err != nil {
+		t.Fatal(err)
+	}
+	live := waitState(t, guestEvents, "live")
+	if live.Error != "" {
+		t.Fatalf("guest=%+v", live)
+	}
+}
+
+func TestSecondConnectIsNotDeclined(t *testing.T) {
+	fake := adapter.NewFake()
+	host := New(fake)
+	guest := New(fake)
+	hostEvents := collect(t, host)
+	guestEvents := collect(t, guest)
+	hostView, err := host.StartHost("", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guest.Connect(hostView.Code, "desk", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, hostEvents, "incoming")
+	if err := host.Allow(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, guestEvents, "live")
+	guest.End()
+	waitState(t, hostEvents, "listening")
+
+	if _, err := guest.Connect(hostView.Code, "desk", ""); err != nil {
+		t.Fatal(err)
+	}
+	again := waitState(t, hostEvents, "incoming")
+	if again.State != "incoming" || again.Error != "" {
+		t.Fatalf("second visit=%+v", again)
+	}
+	frame, err := chat.Pack(map[string]any{"type": "remote-end", "attempt": "previous-visit"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.onFrame(host.side, frame)
+	if got := host.Current(); got.State != "incoming" || got.Error != "" {
+		t.Fatalf("stale end cleared the new visit: %+v", got)
+	}
+	if err := host.Allow(); err != nil {
+		t.Fatal(err)
+	}
+	live := waitState(t, guestEvents, "live")
+	if live.Error != "" {
+		t.Fatalf("guest=%+v", live)
 	}
 }
 
@@ -124,7 +208,7 @@ func TestRemotePathReachesDirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := guest.Connect(hostView.Code, "desk"); err != nil {
+	if _, err := guest.Connect(hostView.Code, "desk", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := waitPath(t, events, "direct"); got.PeerPath != "direct" {
@@ -141,7 +225,7 @@ func TestDenyDoesNotOpenTheScreen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := guest.Connect(hostView.Code, "desk"); err != nil {
+	if _, err := guest.Connect(hostView.Code, "desk", ""); err != nil {
 		t.Fatal(err)
 	}
 	hostEvents := collect(t, host)
@@ -152,6 +236,9 @@ func TestDenyDoesNotOpenTheScreen(t *testing.T) {
 	denied := waitState(t, guestEvents, "ended")
 	if denied.Error != "The other computer declined." {
 		t.Fatalf("denied=%+v", denied)
+	}
+	if got := host.Current(); got.State != "listening" || got.Code != hostView.Code {
+		t.Fatalf("deny turned the code off: %+v", got)
 	}
 }
 

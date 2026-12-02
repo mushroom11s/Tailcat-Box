@@ -32,11 +32,13 @@ function stubPeer() {
   (HTMLCanvasElement.prototype as unknown as { getContext: () => { drawImage: () => void } }).getContext = () => ({
     drawImage() {},
   });
+  const requestFrame = vi.fn();
   HTMLCanvasElement.prototype.captureStream = () =>
     ({
-      getTracks: () => [{ kind: "video", stop() {}, applyConstraints: async () => undefined }],
-      getVideoTracks: () => [{ kind: "video", stop() {}, applyConstraints: async () => undefined }],
+      getTracks: () => [{ kind: "video", stop() {}, applyConstraints: async () => undefined, requestFrame }],
+      getVideoTracks: () => [{ kind: "video", stop() {}, applyConstraints: async () => undefined, requestFrame }],
     }) as unknown as MediaStream;
+  return requestFrame;
   vi.stubGlobal(
     "Image",
     class {
@@ -50,7 +52,7 @@ function stubPeer() {
 
 describe("silent desktop capture", () => {
   it("feeds the peer connection from desktop frames and never opens a picker", async () => {
-    stubPeer();
+    const requestFrame = stubPeer();
     const getDisplayMedia = vi.fn();
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
@@ -70,7 +72,10 @@ describe("silent desktop capture", () => {
     expect(getDisplayMedia).not.toHaveBeenCalled();
     expect(capture).toHaveBeenCalled();
     expect(sent.some((item) => item.includes("rtc-offer"))).toBe(true);
+    expect(document.querySelector(".remote-desk-src")).toBeTruthy();
+    expect(requestFrame).toHaveBeenCalled();
     media.close();
+    expect(document.querySelector(".remote-desk-src")).toBeNull();
   });
 
   it("does not capture when desktop frames are unavailable", async () => {

@@ -20,6 +20,7 @@ import {
   parseRemoteCode,
   readTrust,
   sendRemoteInput,
+  sendRemotePing,
   remoteStatus,
   sendRemoteSignal,
   setRemoteRelay,
@@ -39,7 +40,9 @@ import {
   BOOK_SHOW,
   HISTORY_PAGE,
   MINE_PAGE,
+  connectionCode,
   forgetDevice,
+  resolveDial,
   pushHistory,
   readDeviceBook,
   readHistory,
@@ -75,6 +78,8 @@ type DevicePlatform = "windows" | "mac" | "linux" | "other";
 
 function qualityLabelKey(id: RemoteQuality["id"]): MessageKey {
   switch (id) {
+    case "1440p":
+      return "remoteRes1440";
     case "1080p":
       return "remoteRes1080";
     case "540p":
@@ -93,6 +98,20 @@ function pathLabelKey(path: RemoteView["peerPath"]): MessageKey {
     default:
       return "remotePathChecking";
   }
+}
+
+function pickRemoteKey(current: string, keys: KeyInfo[], occupied: ReadonlySet<string>, hosting: boolean): string {
+  const free = keys.find((item) => !occupied.has(item.Name))?.Name ?? "";
+  if (hosting && current) {
+    return current;
+  }
+  if (current && !occupied.has(current) && keys.some((item) => item.Name === current)) {
+    return current;
+  }
+  if (!current) {
+    return free;
+  }
+  return free;
 }
 
 function parseView(raw: string | undefined): RemoteView | null {
@@ -140,10 +159,16 @@ export default function RemotePage({
   const [life, setLife] = useState<"temp" | "key">("temp");
   const [keys, setKeys] = useState<KeyInfo[]>([]);
   const [keyName, setKeyName] = useState("");
+  const [dialKey, setDialKey] = useState("");
+  const [dialNeed, setDialNeed] = useState(false);
   const [keyDraft, setKeyDraft] = useState("");
   const [deskOpen, setDeskOpen] = useState(false);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [quality, setQuality] = useState<RemoteQuality | null>(null);
+  const [latency, setLatency] = useState<number | null>(null);
+  const pingAt = useRef(new Map<string, number>());
+  const [frame, setFrame] = useState("");
+  const frameRef = useRef("");
   const videoRef = useRef<HTMLVideoElement>(null);
   const mediaRef = useRef<RemoteMedia | null>(null);
   const deskRef = useRef<RemoteSessionWindow | null>(null);
@@ -152,10 +177,12 @@ export default function RemotePage({
   const hostIntent = useRef<"on" | "off">("off");
   const qrTicket = useRef(0);
   const moveAt = useRef(0);
+  const codes = useRef<Record<string, string>>({});
+  const popupGaveUp = useRef(false);
 
   function media(): RemoteMedia {
     if (!mediaRef.current) {
-      mediaRef.current = createRemoteMedia(sendRemoteSignal, setStream, setQuality, captureDesk);
+      mediaRef.current = createRemoteMedia(sendRemoteSignal, setStream, setQuality, captureDesk, setLatency);
     }
     return mediaRef.current;
   }
@@ -178,6 +205,10 @@ export default function RemotePage({
   const occupiedRef = useRef(occupied);
   occupiedRef.current = occupied;
 
+  const hostingKey = useRef(false);
+  hostingKey.current = shareOn === true && life === "key";
+  const occupiedKey = [...occupied].sort().join("\n");
+
   useEffect(() => {
     let alive = true;
     listKeys()
@@ -187,19 +218,32 @@ export default function RemotePage({
         }
         const usable = list.filter((item) => !item.Client && item.Source !== "cli");
         setKeys(usable);
-        setKeyName((current) => {
-          if (current) {
-            return current;
-          }
-          const first = usable.find((item) => !occupiedRef.current.has(item.Name));
-          return first?.Name ?? "";
-        });
+        setKeyName((current) => pickRemoteKey(current, usable, occupiedRef.current, hostingKey.current));
+        setDialKey((current) => pickRemoteKey(current, usable, occupiedRef.current, false));
       })
       .catch(() => undefined);
     return () => {
       alive = false;
     };
-  }, []);
+  }, [occupiedKey, life]);
+
+  useEffect(() => {
+    if (hostingKey.current) {
+      return;
+    }
+    setKeyName((current) => {
+      if (!current || !occupiedRef.current.has(current)) {
+        return current;
+      }
+      return keys.find((item) => !occupiedRef.current.has(item.Name))?.Name ?? "";
+    });
+    setDialKey((current) => {
+      if (!current || !occupiedRef.current.has(current)) {
+        return current;
+      }
+      return keys.find((item) => !occupiedRef.current.has(item.Name))?.Name ?? "";
+    });
+  }, [occupiedKey, keys, shareOn, life]);
 
   useEffect(() => {
     return onTailcatEvent((ev) => {
@@ -207,10 +251,32 @@ export default function RemotePage({
         const next = parseView(ev.Data);
         if (next) {
           setView(next);
-          if (next.error) {
+          if (next.role === "host" && next.state === "incoming") {
+            setShareError("");
+          }
+          if (next.role === "host" && next.error && next.state !== "ended" && next.state !== "idle") {
+            setShareError(KNOWN_ERRORS[next.error] ? t(KNOWN_ERRORS[next.error]) : next.error);
+          } else if (next.error) {
             setError(next.error);
+          } else if (next.state === "waiting" || next.state === "live" || next.state === "listening" || next.state === "incoming") {
+            setError("");
           }
         }
+        return;
+      }
+      if (ev.Kind === "remote-pong" && ev.Data) {
+        const started = pingAt.current.get(ev.Data);
+        if (started) {
+          pingAt.current.delete(ev.Data);
+          setLatency(Math.max(1, Date.now() - started));
+        }
+        return;
+      }
+      if (ev.Kind === "remote-frame" && ev.Data) {
+        const url = `data:image/jpeg;base64,${ev.Data}`;
+        frameRef.current = url;
+        setFrame(url);
+        deskRef.current?.setFrame(url);
         return;
       }
       if (ev.Kind === "remote-signal" && ev.Data) {
@@ -222,11 +288,47 @@ export default function RemotePage({
   }, [t]);
 
   useEffect(() => {
+    if (!(view.role === "guest" && view.state === "live")) {
+      return;
+    }
+    let seq = 0;
+    const send = () => {
+      const id = `${Date.now()}-${seq}`;
+      seq += 1;
+      pingAt.current.set(id, Date.now());
+      if (pingAt.current.size > 8) {
+        const oldest = pingAt.current.keys().next().value;
+        if (oldest) {
+          pingAt.current.delete(oldest);
+        }
+      }
+      void sendRemotePing(id);
+    };
+    send();
+    const timer = window.setInterval(send, 2000);
+    return () => window.clearInterval(timer);
+  }, [view.role, view.state]);
+
+  useEffect(() => {
+    if (view.role === "guest" && view.state === "live") {
+      return;
+    }
+    if (!frameRef.current) {
+      return;
+    }
+    frameRef.current = "";
+    setFrame("");
+  }, [view.role, view.state]);
+
+  useEffect(() => {
     const node = videoRef.current;
     if (!node) {
       return;
     }
     node.srcObject = stream;
+    if (stream) {
+      void node.play().catch(() => undefined);
+    }
   }, [stream]);
 
   useEffect(() => {
@@ -242,24 +344,30 @@ export default function RemotePage({
   }
 
   useEffect(() => {
+    let alive = true;
     const active = view.role === "host" && view.state !== "idle" && view.state !== "ended";
     const code = active ? (view.code ?? "").trim() : "";
     const ticket = ++qrTicket.current;
     if (!code) {
       setQrSrc("");
-      return;
+      return () => {
+        alive = false;
+      };
     }
     void encodeQrDataURL(code, { errorCorrectionLevel: "H", centerMark: remoteQrMark })
       .then((url) => {
-        if (qrTicket.current === ticket) {
+        if (alive && qrTicket.current === ticket) {
           setQrSrc(url);
         }
       })
       .catch(() => {
-        if (qrTicket.current === ticket) {
+        if (alive && qrTicket.current === ticket) {
           setQrSrc("");
         }
       });
+    return () => {
+      alive = false;
+    };
   }, [view.code, view.role, view.state]);
 
   useEffect(() => {
@@ -278,33 +386,51 @@ export default function RemotePage({
       .share()
       .catch((err: unknown) => {
         shared.current = false;
-        setError(err instanceof Error ? err.message : t("remoteScreenFailed"));
+        const raw = err instanceof Error ? err.message : "";
+        setShareError(raw && KNOWN_ERRORS[raw] ? t(KNOWN_ERRORS[raw]) : raw || t("remoteScreenFailed"));
       });
   }, [t, view.role, view.state]);
 
   useEffect(() => {
-    if (view.state === "ended" || view.state === "idle") {
+    const hostLeftLive = view.role === "host" && view.state !== "live";
+    if (hostLeftLive || view.state === "ended" || view.state === "idle") {
       shared.current = false;
       mediaRef.current?.close();
     }
-  }, [view.state]);
+  }, [view.role, view.state]);
 
   useEffect(() => {
-    const ready = view.role === "guest" && view.state === "live" && stream;
-    if (!ready || !stream) {
+    const liveGuest = view.role === "guest" && view.state === "live";
+    if (!liveGuest) {
+      popupGaveUp.current = false;
       deskRef.current?.close();
       deskRef.current = null;
       setDeskOpen(false);
       return;
     }
+    const link = {
+      kind: view.peerPath || "checking",
+      label: t(pathLabelKey(view.peerPath)),
+      quality: quality ? t(qualityLabelKey(quality.id)) : "",
+      latencyMs: latency,
+    };
     if (deskRef.current) {
       deskRef.current.setStream(stream);
+      deskRef.current.setLink(link);
+      deskRef.current.setFrame(frameRef.current);
+      return;
+    }
+    if (popupGaveUp.current) {
       return;
     }
     const opened = openRemoteSessionWindow({
       title: t("remoteWindowTitle"),
       peer: view.peer || "",
       stream,
+      controllingLabel: t("remoteControlling"),
+      path: link,
+      fitLabel: t("remoteFit"),
+      actualLabel: t("remoteActual"),
       fullscreenLabel: t("remoteFullscreen"),
       exitFullscreenLabel: t("remoteExitFullscreen"),
       endLabel: t("remoteEnd"),
@@ -312,21 +438,31 @@ export default function RemotePage({
         void sendRemoteInput(input).catch(() => undefined);
       },
       onEnd: () => {
-        void endRemote();
+        stopGuest();
       },
       onClosed: () => {
+        // The picture stays on this page. Closing the popup must not drop the visit;
+        // a popup WebView2 tears down by itself was ending the session and the next
+        // dial was then refused.
         deskRef.current = null;
+        popupGaveUp.current = true;
         setDeskOpen(false);
-        void endRemote();
+      },
+      onFailed: () => {
+        deskRef.current = null;
+        popupGaveUp.current = true;
+        setDeskOpen(false);
       },
     });
     if (!opened) {
+      popupGaveUp.current = true;
       setDeskOpen(false);
       return;
     }
     deskRef.current = opened;
+    opened.setFrame(frameRef.current);
     setDeskOpen(true);
-  }, [stream, t, view.peer, view.role, view.state]);
+  }, [latency, quality, stream, t, view.peer, view.peerPath, view.role, view.state]);
 
   useEffect(() => {
     return () => {
@@ -358,6 +494,7 @@ export default function RemotePage({
       return;
     }
     const os = view.peerOS?.trim() ?? "";
+    const code = codes.current[peer] || "";
     const dir = book === "visitors" ? "in" : "out";
     const mark = `${dir}:${peer}:${view.state}:${os}`;
     if (noted.current === mark) {
@@ -367,24 +504,25 @@ export default function RemotePage({
     const apply = book === "visitors" ? setVisitors : setControlled;
     apply((prev) => {
       const known = prev.find((item) => item.address === peer);
-      if (known && known.os === (os || known.os) && prev[0]?.address === peer) {
+      if (known && known.os === (os || known.os) && prev[0]?.address === peer && (!code || known.code === code)) {
         return prev;
       }
-      const next = rememberDevice(prev, peer, Date.now(), os);
+      const next = rememberDevice(prev, peer, Date.now(), os, code);
       writeDeviceBook(book, next);
       return next;
     });
     setMine((prev) => {
-      if (!prev.some((item) => item.address === peer) || !os) {
+      const known = prev.find((item) => item.address === peer);
+      if (!known || ((!code || known.code === code) && (!os || known.os === os))) {
         return prev;
       }
-      const next = rememberDevice(prev, peer, Date.now(), os);
+      const next = rememberDevice(prev, peer, Date.now(), os, code);
       writeDeviceBook("mine", next);
       return next;
     });
     setHistory((prev) => {
       const named = prev.find((item) => item.address === peer)?.name ?? "";
-      const next = pushHistory(prev, { address: peer, name: named, os, at: Date.now(), dir });
+      const next = pushHistory(prev, { address: peer, name: named, os, at: Date.now(), dir, code });
       if (next === prev) {
         return prev;
       }
@@ -393,15 +531,32 @@ export default function RemotePage({
     });
   }, [view.peer, view.peerOS, view.role, view.state]);
 
+  function targetFor(value: string): string {
+    return resolveDial(value, [...controlled, ...mine, ...history], codes.current);
+  }
+
   function openDevice(value: string): void {
     setError("");
-    setAddress(value);
+    setAddress(targetFor(value));
     queueMicrotask(() => {
       const field = document.getElementById("remote-address");
       field?.scrollIntoView?.({ block: "center" });
       if (field instanceof HTMLTextAreaElement) {
         field.focus();
       }
+    });
+  }
+
+  function keepVisitor(address: string): void {
+    const item = visitors.find((row) => row.address === address);
+    if (!item) {
+      return;
+    }
+    setMine((prev) => {
+      const remembered = rememberDevice(prev, item.address, Date.now(), item.os, item.code ?? "");
+      const next = item.name ? renameDevice(remembered, item.address, item.name) : remembered;
+      writeDeviceBook("mine", next);
+      return next;
     });
   }
 
@@ -418,7 +573,7 @@ export default function RemotePage({
       setAddress(clean);
     }
     setMine((prev) => {
-      const next = rememberDevice(prev, clean);
+      const next = rememberDevice(prev, clean, Date.now(), "", connectionCode(target));
       writeDeviceBook("mine", next);
       return next;
     });
@@ -471,18 +626,39 @@ export default function RemotePage({
     setShareError(raw && KNOWN_ERRORS[raw] ? t(KNOWN_ERRORS[raw]) : raw || t("remoteScreenFailed"));
   }
 
+  function stopGuest(): void {
+    setView((prev) => (prev.role === "guest" ? { ...prev, state: "ended", error: "" } : prev));
+    setError("");
+    onHoldKey?.("");
+    void endRemote();
+  }
+
   async function control(): Promise<void> {
-    const target = extractRemoteTarget(address);
+    const target = targetFor(extractRemoteTarget(address) || address);
     if (!target) {
       setError(t("remoteBadCode"));
       return;
     }
+    if (!dialKey) {
+      setDialNeed(true);
+      return;
+    }
+    setDialNeed(false);
     setError("");
     const parsed = parseRemoteCode(target);
-    keep(parsed?.addr || target);
+    const code = connectionCode(target);
+    if (parsed && code) {
+      codes.current[shareableAddress(parsed.addr)] = code;
+      if (address.trim() !== target) {
+        setAddress(target);
+      }
+    }
+    keep(target);
     try {
-      setView(await connectRemote(target));
+      onHoldKey?.(dialKey);
+      setView(await connectRemote(target, dialKey));
     } catch (err) {
+      onHoldKey?.("");
       showError(err);
     }
   }
@@ -589,13 +765,28 @@ export default function RemotePage({
     await openHost(next === "key" ? keyName : "");
   }
 
-  async function connectTo(target: string): Promise<void> {
-    setAddress(target);
+  async function connectTo(raw: string): Promise<void> {
+    if (!dialKey) {
+      setDialNeed(true);
+      return;
+    }
+    setDialNeed(false);
+    const dial = targetFor(raw);
+    const parsed = parseRemoteCode(dial);
+    if (parsed) {
+      const code = connectionCode(dial);
+      if (code) {
+        codes.current[shareableAddress(parsed.addr)] = code;
+      }
+    }
+    setAddress(dial);
     setError("");
-    keep(target);
+    keep(dial);
     try {
-      setView(await connectRemote(target));
+      onHoldKey?.(dialKey);
+      setView(await connectRemote(dial, dialKey));
     } catch (err) {
+      onHoldKey?.("");
       showError(err);
     }
   }
@@ -610,6 +801,8 @@ export default function RemotePage({
       const list = await listKeys();
       setKeys(list.filter((item) => !item.Client && item.Source !== "cli"));
       setKeyName(name);
+      setDialKey(name);
+      setDialNeed(false);
       setKeyDraft("");
       setLife("key");
       setKeyNeed(false);
@@ -663,7 +856,7 @@ export default function RemotePage({
     void sendRemoteInput(input).catch(() => undefined);
   }
 
-  function pointer(event: ReactPointerEvent<HTMLVideoElement>, kind: "move" | "down" | "up"): void {
+  function pointer(event: ReactPointerEvent<HTMLVideoElement | HTMLImageElement>, kind: "move" | "down" | "up"): void {
     if (kind === "move") {
       const now = Date.now();
       if (now - moveAt.current < 30) {
@@ -671,10 +864,13 @@ export default function RemotePage({
       }
       moveAt.current = now;
     }
+    const node = event.currentTarget;
+    const width = node instanceof HTMLVideoElement ? node.videoWidth : node.naturalWidth;
+    const height = node instanceof HTMLVideoElement ? node.videoHeight : node.naturalHeight;
     const point = videoPoint(
-      event.currentTarget.getBoundingClientRect(),
-      event.currentTarget.videoWidth,
-      event.currentTarget.videoHeight,
+      node.getBoundingClientRect(),
+      width,
+      height,
       event.clientX,
       event.clientY,
     );
@@ -690,7 +886,7 @@ export default function RemotePage({
     sendInput({ kind, button });
   }
 
-  function wheel(event: WheelEvent<HTMLVideoElement>): void {
+  function wheel(event: WheelEvent<HTMLVideoElement | HTMLImageElement>): void {
     event.preventDefault();
     const dy = event.deltaY > 0 ? 1 : event.deltaY < 0 ? -1 : 0;
     if (dy) {
@@ -731,7 +927,7 @@ export default function RemotePage({
       >
         <option value="">{t("remoteKeyPick")}</option>
         {keys
-          .filter((item) => item.Name === keyName || !occupied.has(item.Name))
+          .filter((item) => (shareOn === true && life === "key" && item.Name === keyName) || !occupied.has(item.Name))
           .map((item) => (
             <option key={item.Name} value={item.Name}>
               {item.Name}
@@ -795,6 +991,33 @@ export default function RemotePage({
           }}
         >
           <div className="field">
+            <label htmlFor="remote-dial-key">{t("remoteKeyPick")}</label>
+            <select
+              id="remote-dial-key"
+              className="glass-select"
+              value={dialKey}
+              onChange={(event) => {
+                const name = event.target.value;
+                setDialKey(name);
+                setDialNeed(!name);
+              }}
+            >
+              <option value="">{t("remoteKeyPick")}</option>
+              {keys
+                .filter((item) => !occupied.has(item.Name))
+                .map((item) => (
+                  <option key={item.Name} value={item.Name}>
+                    {item.Name}
+                  </option>
+                ))}
+            </select>
+            {dialNeed ? (
+              <p className="err" role="alert">
+                {t("remoteKeyNeed")}
+              </p>
+            ) : null}
+          </div>
+          <div className="field">
             <div className="qr-field">
               <textarea
                 id="remote-address"
@@ -833,7 +1056,7 @@ export default function RemotePage({
               {t("remoteRemember")}
             </button>
             {view.role === "guest" && (view.state === "waiting" || view.state === "live") ? (
-              <button className="btn btn-danger" type="button" onClick={() => void endRemote()}>
+              <button className="btn btn-danger" type="button" onClick={stopGuest}>
                 {t("remoteEnd")}
               </button>
             ) : null}
@@ -849,11 +1072,37 @@ export default function RemotePage({
               .replaceAll("{path}", t(pathLabelKey(view.peerPath)))}
           </p>
         ) : null}
-        {view.role === "guest" && live && !deskOpen ? (
+        {view.role === "guest" && live && !deskOpen && frame ? (
+          <img
+            className="remote-stage"
+            src={frame}
+            alt=""
+            draggable={false}
+            tabIndex={0}
+            onPointerMove={(event) => pointer(event, "move")}
+            onPointerDown={(event) => {
+              event.currentTarget.focus();
+              pointer(event, "down");
+            }}
+            onPointerUp={(event) => pointer(event, "up")}
+            onContextMenu={(event) => event.preventDefault()}
+            onWheel={wheel}
+            onKeyDown={(event) => {
+              event.preventDefault();
+              sendInput({ kind: "key", code: event.code, down: true });
+            }}
+            onKeyUp={(event) => {
+              event.preventDefault();
+              sendInput({ kind: "key", code: event.code, down: false });
+            }}
+          />
+        ) : null}
+        {view.role === "guest" && live && !deskOpen && !frame ? (
           <video
             ref={videoRef}
             className="remote-stage"
             autoPlay
+            muted
             playsInline
             tabIndex={0}
             onPointerMove={(event) => pointer(event, "move")}
@@ -940,6 +1189,15 @@ export default function RemotePage({
         </div>
         <div className={`remote-host-stage${switchOn ? " is-live" : ""}`}>
           {switchOn ? <div key={life} className="remote-stage-body">
+          {view.state === "live" ? (
+            <div className="remote-control-bar" role="status">
+              <span className={`remote-path-chip ${view.peerPath === "direct" || view.peerPath === "derp" ? view.peerPath : "checking"}`}>
+                <i aria-hidden="true" />
+                {t(pathLabelKey(view.peerPath))}
+              </span>
+              <span className="remote-control-text">{t("remoteBeingControlled")}</span>
+            </div>
+          ) : null}
           <div className="remote-visual">
             {creating ? <LoadingCat layout="block" label={t("remoteCreating")} /> : null}
             {toolsLive && qrSrc && !creating ? (
@@ -1021,6 +1279,8 @@ export default function RemotePage({
             onRename={(value, name) => rename("visitors", value, name)}
             onDrop={(value) => drop("visitors", value)}
             onTrust={trust}
+            onSave={keepVisitor}
+            saved={mine.map((item) => item.address)}
           />
           <DeviceBookCard
             book="controlled"
@@ -1065,6 +1325,8 @@ function DeviceBookCard({
   onRename,
   onDrop,
   onTrust,
+  onSave,
+  saved = [],
 }: {
   book: DeviceBook;
   title: string;
@@ -1083,6 +1345,8 @@ function DeviceBookCard({
   onRename: (address: string, name: string) => void;
   onDrop: (address: string) => void;
   onTrust: (address: string, on: boolean) => void;
+  onSave?: (address: string) => void;
+  saved?: string[];
 }) {
   const { t, locale } = useI18n();
   const pages = Math.max(1, Math.ceil(list.length / pageSize));
@@ -1117,9 +1381,8 @@ function DeviceBookCard({
                   </span>
                   <span className="remote-device-meta">
                     {online ? (
-                      <span className="remote-presence">
+                      <span className="remote-presence" aria-label={t("remoteOnline")}>
                         <span className="remote-presence-dot" />
-                        {t("remoteOnline")}
                       </span>
                     ) : null}
                     {item.os ? <span className="remote-device-os">{item.os}</span> : null}
@@ -1131,6 +1394,11 @@ function DeviceBookCard({
                   <button type="button" className="btn" onClick={() => onConnect(item.address)}>
                     {t("remoteGuest")}
                   </button>
+                  {onSave && !saved.includes(item.address) ? (
+                    <button type="button" className="btn btn-ghost" onClick={() => onSave(item.address)}>
+                      {t("remoteRemember")}
+                    </button>
+                  ) : null}
                   {trustable ? (
                     <button type="button" className="btn btn-ghost" onClick={() => onTrust(item.address, !trustedOn)}>
                       {trustedOn ? t("remoteUntrust") : t("remoteTrust")}
@@ -1185,19 +1453,34 @@ function HistoryCard({
       <h3>{t("remoteHistory")}</h3>
       <div className="remote-history-list">
         {shown.length === 0 ? <p className="chat-quiet remote-devices-empty">{t("remoteHistoryEmpty")}</p> : null}
-        {shown.map((item, index) => (
-          <button
-            key={`${item.dir}:${item.address}:${item.at}:${index}`}
-            type="button"
-            className="remote-history-row"
-            onClick={() => onOpen(item.address)}
-          >
-            <span className="pill">{item.dir === "in" ? t("remoteHistoryIn") : t("remoteHistoryOut")}</span>
-            <span className="remote-history-name">{item.name || item.address}</span>
-            {item.os ? <span className="remote-device-os">{item.os}</span> : null}
-            <span className="remote-device-seen">{formatSeen(item.at, locale)}</span>
-          </button>
-        ))}
+        {shown.map((item, index) => {
+          const incoming = item.dir === "in";
+          const body = (
+            <>
+              <span className="pill">{incoming ? t("remoteHistoryIn") : t("remoteHistoryOut")}</span>
+              <span className="remote-history-name">{item.name || item.address}</span>
+              {item.os ? <span className="remote-device-os">{item.os}</span> : null}
+              <span className="remote-device-seen">{formatSeen(item.at, locale)}</span>
+            </>
+          );
+          if (incoming) {
+            return (
+              <div key={`${item.dir}:${item.address}:${item.at}:${index}`} className="remote-history-row">
+                {body}
+              </div>
+            );
+          }
+          return (
+            <button
+              key={`${item.dir}:${item.address}:${item.at}:${index}`}
+              type="button"
+              className="remote-history-row"
+              onClick={() => onOpen(item.address)}
+            >
+              {body}
+            </button>
+          );
+        })}
       </div>
       <div className="remote-book-pager">
         {pages > 1 ? (

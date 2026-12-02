@@ -139,13 +139,20 @@ export function createBrowserHub() {
     const mode = caps.includes("resume") ? "resume" : "full";
     const ttlSec = burn ? Math.max(0, Math.min(30, ttl)) : 0;
     const preview = dataURL(file.mime, file.bytes);
-    if (mode === "resume") {
-      emit({
-        Kind: "transfer",
-        SessionID: sessionID,
-        Data: JSON.stringify({ id: transferID, offset: 0, size: file.bytes.length, mode, status: "active", name: file.name }),
-      });
-    }
+    emit({
+      Kind: "transfer",
+      SessionID: sessionID,
+      Data: JSON.stringify({
+        id: transferID,
+        offset: 0,
+        size: file.bytes.length,
+        mode,
+        status: "meta",
+        name: file.name,
+        mime: file.mime,
+        preview,
+      }),
+    });
     emit({
       Kind: "transfer",
       SessionID: sessionID,

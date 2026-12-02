@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import App from "./App";
@@ -57,14 +57,17 @@ describe("chat search and room pins", () => {
     expect(await screen.findByText("echo")).toBeTruthy();
     expect(screen.getByText("alpha-cat")).toBeTruthy();
 
-    await user.type(screen.getByRole("searchbox", { name: "Search messages" }), "ALPHA");
-    expect(screen.getByText("alpha").classList.contains("chat-hit")).toBe(true);
-    expect(screen.queryByText("echo")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Chat history" }));
+    const dialog = screen.getByRole("dialog", { name: "Chat history" });
+    await user.type(within(dialog).getByRole("searchbox", { name: "Search messages" }), "ALPHA");
+    expect(within(dialog).getByText("alpha").classList.contains("chat-hit")).toBe(true);
+    expect(within(dialog).queryByText("echo")).toBeNull();
+    expect(screen.getByText("echo")).toBeTruthy();
 
-    await user.clear(screen.getByRole("searchbox", { name: "Search messages" }));
-    await user.type(screen.getByRole("searchbox", { name: "Search messages" }), "missing-word");
-    expect(screen.getByText("No messages match.")).toBeTruthy();
-    expect(screen.queryByText("alpha-cat")).toBeNull();
+    await user.clear(within(dialog).getByRole("searchbox", { name: "Search messages" }));
+    await user.type(within(dialog).getByRole("searchbox", { name: "Search messages" }), "missing-word");
+    expect(within(dialog).getByText("No messages match.")).toBeTruthy();
+    expect(screen.getByText("alpha-cat")).toBeTruthy();
   });
 
   it("does not reveal a sealed burn message through search", async () => {
@@ -88,8 +91,10 @@ describe("chat search and room pins", () => {
     });
     expect(await screen.findByText("Burn after reading")).toBeTruthy();
     expect(screen.queryByText("secret-burn")).toBeNull();
-    await user.type(screen.getByRole("searchbox", { name: "Search messages" }), "secret-burn");
-    expect(screen.getByText("No messages match.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Chat history" }));
+    const dialog = screen.getByRole("dialog", { name: "Chat history" });
+    await user.type(within(dialog).getByRole("searchbox", { name: "Search messages" }), "secret-burn");
+    expect(within(dialog).getByText("No messages match.")).toBeTruthy();
     expect(screen.queryByText("secret-burn")).toBeNull();
   });
 

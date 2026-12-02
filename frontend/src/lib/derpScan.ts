@@ -35,6 +35,7 @@ export type DerpStatus = {
   officialMs: number;
   scannedAt: string;
   scanning: boolean;
+  probing?: boolean;
   hasKey: boolean;
   /** Engine ids with at least one saved key. */
   engines: string[];
@@ -59,6 +60,7 @@ type DerpApp = {
   RemoveDERPKey?: (engine: string, index: number) => Promise<DerpStatus>;
   RefreshDERPQuotas?: () => Promise<DerpStatus>;
   ScanDERP?: () => Promise<DerpStatus>;
+  ProbeDERP?: () => Promise<DerpStatus>;
   UseDERPRegion?: (regionId: number) => Promise<DerpStatus>;
   DismissDERPSuggestion?: (regionId: number) => Promise<void>;
   ExportRelayShare?: () => Promise<string>;
@@ -145,6 +147,14 @@ export async function scanDerp(): Promise<DerpStatus> {
   const app = goApp();
   if (app?.ScanDERP) {
     return normalize(await app.ScanDERP());
+  }
+  return preview;
+}
+
+export async function probeDerp(): Promise<DerpStatus> {
+  const app = goApp();
+  if (app?.ProbeDERP) {
+    return normalize(await app.ProbeDERP());
   }
   return preview;
 }

@@ -20,6 +20,7 @@ describe("room labels", () => {
   it("prefers the peer remark and suffixes it when two rooms would match", () => {
     const remarks = { "tc:peer": "Bob", "tc:other": "Bob" };
     expect(roomPrimaryLabel("tc:abcdef1234", "Starting…", "tc:peer", remarks)).toBe("Bob");
+    expect(roomPrimaryLabel("tc:abcdef1234", "Starting…", "tc:peer", remarks, false, "客厅")).toBe("客厅");
     expect(roomPrimaryLabel("tc:abcdef1234", "Starting…", "tc:missing", remarks)).toBe("tc…1234");
     expect(remarkIsShared("tc:peer", ["tc:peer", "tc:other"], remarks)).toBe(true);
     expect(remarkIsShared("tc:peer", ["tc:peer"], remarks)).toBe(false);

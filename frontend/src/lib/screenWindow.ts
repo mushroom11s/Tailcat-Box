@@ -1,6 +1,10 @@
+import iconHref from "../assets/icon.png?inline";
+
 // Opens the peer's shared screen in a real OS window via window.open.
 // WebView2 (Windows) hosts the about:blank popup itself; the opener fills it
 // with a <video> bound to the same MediaStream, so no frames cross processes.
+// An empty URL makes WebView2 load the app page, which shows an address bar
+// and often closes the share before the video is attached.
 // Returns null when the webview refuses popups (macOS WKWebView today) so the
 // caller can fall back to the in-app popout.
 
@@ -51,7 +55,7 @@ export function openScreenWindow(stream: MediaStream, opts: Opts): ScreenWindow 
   let popup: Window | null = null;
   try {
     popup = host.open(
-      "",
+      "about:blank",
       "tailcat-screen-share",
       `popup=yes,width=${size.width},height=${size.height},left=${left},top=${top}`,
     );
@@ -65,6 +69,10 @@ export function openScreenWindow(stream: MediaStream, opts: Opts): ScreenWindow 
   try {
     const doc = win.document;
     doc.title = opts.title;
+    const icon = doc.createElement("link");
+    icon.rel = "icon";
+    icon.href = iconHref;
+    doc.head.appendChild(icon);
     doc.body.replaceChildren();
     doc.body.style.cssText = "margin:0;background:#000;overflow:hidden;";
     const video = doc.createElement("video");

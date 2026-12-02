@@ -31,11 +31,13 @@ type RemoteApp = {
   StartRemoteHostKey?: (name: string) => Promise<RemoteView>;
   SetRemoteRelay?: (region: string) => Promise<RemoteView>;
   RemoteStatus?: () => Promise<RemoteView>;
-  ConnectRemote?: (address: string, mode: string) => Promise<RemoteView>;
+  ConnectRemote?: (address: string, mode: string, keyName: string) => Promise<RemoteView>;
   AllowRemote?: () => Promise<void>;
   DenyRemote?: () => Promise<void>;
   EndRemote?: () => Promise<void> | void;
   SendRemoteSignal?: (meta: string) => Promise<void>;
+  SendRemoteFrame?: (jpeg: string) => Promise<void>;
+  SendRemotePing?: (id: string) => Promise<void>;
   SendRemoteInput?: (input: RemoteInput) => Promise<void>;
 };
 
@@ -187,12 +189,12 @@ export async function startRemoteHost(permanent: boolean): Promise<RemoteView> {
   return publishPreview({ role: "host", state: "listening", address: "tc:preview-host", code, token: permanent ? "permanent" : "temp", forever: permanent });
 }
 
-export async function connectRemote(address: string): Promise<RemoteView> {
+export async function connectRemote(address: string, keyName = ""): Promise<RemoteView> {
   const app = goApp();
   if (app?.ConnectRemote) {
     // Mode used to be desk/play/assist UI labels only; wire protocol still
     // expects a value, so we always send desk.
-    return app.ConnectRemote(address, "desk");
+    return app.ConnectRemote(address, "desk", keyName);
   }
   return publishPreview({ role: "guest", state: "waiting", peer: address.trim(), mode: "desk" });
 }
@@ -226,6 +228,20 @@ export async function endRemote(): Promise<void> {
     return;
   }
   publishPreview({ role: "", state: "idle" });
+}
+
+export async function sendRemotePing(id: string): Promise<void> {
+  const app = goApp();
+  if (app?.SendRemotePing && id) {
+    await app.SendRemotePing(id);
+  }
+}
+
+export async function sendRemoteFrame(jpeg: string): Promise<void> {
+  const app = goApp();
+  if (app?.SendRemoteFrame && jpeg) {
+    await app.SendRemoteFrame(jpeg);
+  }
 }
 
 export async function sendRemoteSignal(meta: string): Promise<void> {

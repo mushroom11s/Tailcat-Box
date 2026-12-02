@@ -155,15 +155,38 @@ describe("remote control", () => {
   it("hides end once the guest session is over", async () => {
     const user = userEvent.setup();
     localStorage.setItem("tailcat-locale", "zh-CN");
+    (window as { go?: unknown }).go = {
+      main: {
+        App: {
+          StartChatRoom: () => Promise.resolve({}),
+          ListKeys: async () => [{ Name: "home", Source: "app", Client: false }],
+          SetUILocale: () => Promise.resolve(),
+        },
+      },
+    };
     renderPage();
     const connect = screen.getByRole("region", { name: "连接设备" });
     expect(within(connect).queryByRole("button", { name: "结束" })).toBeNull();
+    await waitFor(() => {
+      expect((within(connect).getByRole("combobox", { name: "选择密钥" }) as HTMLSelectElement).value).toBe("home");
+    });
     await user.type(within(connect).getByRole("textbox", { name: /设备地址/ }), "tc:home");
     await user.click(within(connect).getByRole("button", { name: "连接" }));
     expect(await within(connect).findByRole("button", { name: "结束" })).toBeTruthy();
     await user.click(within(connect).getByRole("button", { name: "结束" }));
     expect(within(connect).queryByRole("button", { name: "结束" })).toBeNull();
     expect(within(connect).queryByText("等待对方允许…")).toBeNull();
+  });
+
+  it("asks for a key before connecting", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("tailcat-locale", "zh-CN");
+    renderPage();
+    const connect = screen.getByRole("region", { name: "连接设备" });
+    await user.type(within(connect).getByRole("textbox", { name: /设备地址/ }), "tc:home");
+    await user.click(within(connect).getByRole("button", { name: "连接" }));
+    expect(within(connect).getByRole("alert").textContent).toBe("先选择或创建一把密钥。");
+    expect(within(connect).queryByRole("button", { name: "结束" })).toBeNull();
   });
 
   it("draws the lasting code again after a temporary detour and a restart", async () => {
@@ -205,9 +228,9 @@ describe("remote control", () => {
         Array.from({ length: 7 }, (_, i) => ({
           address: `tc:h${6 - i}`,
           name: "",
-          os: "",
+          os: i === 0 ? "Windows 11 专业版" : "",
           at: 1_700_000_000_000 + i,
-          dir: "in",
+          dir: i === 0 ? "out" : "in",
         })),
       ),
     );
@@ -215,9 +238,61 @@ describe("remote control", () => {
     const history = screen.getByRole("region", { name: "连接历史" });
     expect(within(history).getByText("第 1/2 页 · 共 7 条")).toBeTruthy();
     expect(within(history).getByText("tc:h6")).toBeTruthy();
+    expect(within(history).getByText("Windows 11 专业版")).toBeTruthy();
     expect(within(history).queryByText("tc:h0")).toBeNull();
+    expect(within(history).getByText("tc:h5").closest("button")).toBeNull();
     const user = userEvent.setup();
     await user.click(within(history).getByRole("button", { name: /tc:h6/ }));
     expect((screen.getByRole("textbox", { name: /设备地址/ }) as HTMLTextAreaElement).value).toBe("tc:h6");
+  });
+
+  it("saves an incoming computer into my devices", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("tailcat-locale", "zh-CN");
+    writeDeviceBook("visitors", [{ address: "tc:guest", name: "书房", os: "Windows 11 家庭中文版", at: 1 }]);
+    renderPage();
+    const visitors = screen.getByRole("region", { name: "连接此电脑" });
+    expect(within(visitors).getByText("Windows 11 家庭中文版")).toBeTruthy();
+    await user.click(within(visitors).getByRole("button", { name: "保存至我的设备" }));
+    const mine = screen.getByRole("region", { name: "我的设备" });
+    expect(within(mine).getByText("tc:guest")).toBeTruthy();
+    expect(within(mine).getByDisplayValue("书房")).toBeTruthy();
+    expect(within(visitors).queryByRole("button", { name: "保存至我的设备" })).toBeNull();
+  });
+
+  it("moves off a lasting key once another feature is using it", async () => {
+    localStorage.setItem("tailcat-locale", "zh-CN");
+    (window as { go?: unknown }).go = {
+      main: {
+        App: {
+          StartChatRoom: () => Promise.resolve({}),
+          SetUILocale: () => Promise.resolve(),
+          ListKeys: async () => [
+            { Name: "beta", Source: "app", Client: false },
+            { Name: "alpha", Source: "app", Client: false },
+          ],
+        },
+      },
+    };
+    const { rerender } = render(
+      <LocaleProvider>
+        <RemotePage occupied={new Set()} />
+      </LocaleProvider>,
+    );
+    const share = screen.getByRole("region", { name: "开启远程控制" });
+    const user = userEvent.setup();
+    await user.click(within(share).getByRole("radio", { name: "长期控制码" }));
+    await waitFor(() => {
+      expect((within(share).getByRole("combobox", { name: "选择密钥" }) as HTMLSelectElement).value).toBe("beta");
+    });
+    rerender(
+      <LocaleProvider>
+        <RemotePage occupied={new Set(["beta"])} />
+      </LocaleProvider>,
+    );
+    await waitFor(() => {
+      expect((within(share).getByRole("combobox", { name: "选择密钥" }) as HTMLSelectElement).value).toBe("alpha");
+    });
+    expect(within(share).queryByRole("option", { name: "beta" })).toBeNull();
   });
 });

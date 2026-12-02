@@ -1,4 +1,5 @@
 import { callUnsupportedError, iceServers, screenUnavailableError } from "./liveCall";
+import { sendRemoteFrame } from "./remoteDesk";
 
 export type VideoBox = { left: number; top: number; width: number; height: number };
 
@@ -33,7 +34,7 @@ type Signal = { v: 1; type: "rtc-offer" | "rtc-answer" | "rtc-hangup"; descripti
 export type RemoteLink = "" | "checking" | "direct" | "derp";
 
 export type RemoteQuality = {
-  id: "1080p" | "720p" | "540p";
+  id: "1440p" | "1080p" | "720p" | "540p";
   width: number;
   height: number;
   frameRate: number;
@@ -41,12 +42,13 @@ export type RemoteQuality = {
 };
 
 const QUALITY: Record<RemoteQuality["id"], RemoteQuality> = {
-  "1080p": { id: "1080p", width: 1920, height: 1080, frameRate: 30, maxBitrate: 6_000_000 },
-  "720p": { id: "720p", width: 1280, height: 720, frameRate: 24, maxBitrate: 2_500_000 },
-  "540p": { id: "540p", width: 960, height: 540, frameRate: 15, maxBitrate: 800_000 },
+  "1440p": { id: "1440p", width: 2560, height: 1440, frameRate: 10, maxBitrate: 12_000_000 },
+  "1080p": { id: "1080p", width: 1920, height: 1080, frameRate: 15, maxBitrate: 8_000_000 },
+  "720p": { id: "720p", width: 1280, height: 720, frameRate: 12, maxBitrate: 3_000_000 },
+  "540p": { id: "540p", width: 960, height: 540, frameRate: 8, maxBitrate: 1_200_000 },
 };
 
-const QUALITY_RANK: Record<RemoteQuality["id"], number> = { "540p": 0, "720p": 1, "1080p": 2 };
+const QUALITY_RANK: Record<RemoteQuality["id"], number> = { "540p": 0, "720p": 1, "1080p": 2, "1440p": 3 };
 
 export type NetworkSample = {
   path?: RemoteLink;
@@ -57,9 +59,13 @@ export type NetworkSample = {
 /** Choose a capture size from the Tailcat path and recent call stats. */
 export function pickRemoteQuality(sample: NetworkSample): RemoteQuality {
   const poor = sample.path === "derp" || (sample.rttMs != null && sample.rttMs >= 180) || (sample.loss != null && sample.loss >= 0.08);
-  const good = sample.path === "direct" && (sample.rttMs == null || sample.rttMs < 80) && (sample.loss == null || sample.loss < 0.02);
+  const sharp = sample.path === "direct" && (sample.rttMs == null || sample.rttMs < 100) && (sample.loss == null || sample.loss < 0.02);
+  const good = sample.path === "direct" && (sample.rttMs == null || sample.rttMs < 180) && (sample.loss == null || sample.loss < 0.02);
   if (poor) {
     return QUALITY["540p"];
+  }
+  if (sharp) {
+    return QUALITY["1440p"];
   }
   if (good) {
     return QUALITY["1080p"];
@@ -95,6 +101,7 @@ export function createRemoteMedia(
   onStream: (stream: MediaStream | null) => void,
   onQuality?: (quality: RemoteQuality) => void,
   captureDesk?: (width: number, height: number) => Promise<string>,
+  onLatency?: (rttMs: number | null) => void,
 ): RemoteMedia {
   let pc: RTCPeerConnection | null = null;
   let local: MediaStream | null = null;
@@ -102,10 +109,12 @@ export function createRemoteMedia(
   let deskTimer = 0;
   let deskCanvas: HTMLCanvasElement | null = null;
   let deskCtx: CanvasRenderingContext2D | null = null;
+  let deskTrack: (MediaStreamTrack & { requestFrame?: () => void }) | null = null;
   let link: RemoteLink = "";
   let quality: RemoteQuality | null = null;
   let goodStreak = 0;
   let statsTimer = 0;
+  let frameSent = 0;
 
   function close(): void {
     deskGen += 1;
@@ -113,8 +122,10 @@ export function createRemoteMedia(
       window.clearInterval(deskTimer);
       deskTimer = 0;
     }
+    deskCanvas?.remove();
     deskCanvas = null;
     deskCtx = null;
+    deskTrack = null;
     local?.getTracks().forEach((track) => track.stop());
     local = null;
     pc?.close();
@@ -142,7 +153,7 @@ export function createRemoteMedia(
     if (gen !== deskGen || !deskCanvas || !deskCtx || !captureDesk) {
       return;
     }
-    const size = quality ?? QUALITY["720p"];
+    const size = quality ?? QUALITY["1080p"];
     if (deskCanvas.width !== size.width || deskCanvas.height !== size.height) {
       deskCanvas.width = size.width;
       deskCanvas.height = size.height;
@@ -154,6 +165,11 @@ export function createRemoteMedia(
     if (!b64) {
       throw new Error(screenUnavailableError);
     }
+    const now = Date.now();
+    if (now-frameSent >= 120) {
+      frameSent = now;
+      void sendRemoteFrame(b64);
+    }
     const img = new Image();
     img.src = `data:image/jpeg;base64,${b64}`;
     if (typeof img.decode === "function") {
@@ -163,6 +179,15 @@ export function createRemoteMedia(
       return;
     }
     deskCtx.drawImage(img, 0, 0, deskCanvas.width, deskCanvas.height);
+    const track = deskTrack;
+    const canvas = deskCanvas;
+    if (track?.requestFrame && canvas) {
+      window.requestAnimationFrame(() => {
+        if (deskCanvas === canvas) {
+          track.requestFrame?.();
+        }
+      });
+    }
   }
 
   async function applyQuality(next: RemoteQuality): Promise<void> {
@@ -170,7 +195,7 @@ export function createRemoteMedia(
       scheduleDesk(deskGen, next.frameRate);
     }
     const track = local?.getVideoTracks()[0];
-    if (track && typeof track.applyConstraints === "function") {
+    if (!deskTrack && track && typeof track.applyConstraints === "function") {
       try {
         await track.applyConstraints({
           width: { ideal: next.width },
@@ -222,6 +247,7 @@ export function createRemoteMedia(
         packetsSent?: number;
         currentRoundTripTime?: number;
         roundTripTime?: number;
+        state?: string;
       };
       if (row.type === "remote-inbound-rtp" && (row.kind === "video" || row.kind == null)) {
         if (typeof row.roundTripTime === "number") {
@@ -231,7 +257,7 @@ export function createRemoteMedia(
           lost = row.packetsLost;
         }
       }
-      if (row.type === "candidate-pair" && typeof row.currentRoundTripTime === "number") {
+      if (row.type === "candidate-pair" && row.state === "succeeded" && typeof row.currentRoundTripTime === "number") {
         rttMs = row.currentRoundTripTime * 1000;
       }
       if (row.type === "outbound-rtp" && row.kind === "video" && typeof row.packetsSent === "number") {
@@ -240,6 +266,9 @@ export function createRemoteMedia(
     });
     const loss = sent > 0 ? lost / (sent + lost) : undefined;
     consider({ rttMs, loss });
+    if (typeof rttMs === "number" && Number.isFinite(rttMs) && rttMs > 0) {
+      onLatency?.(Math.max(1, Math.round(rttMs)));
+    }
   }
 
   function peer(): RTCPeerConnection {
@@ -304,7 +333,8 @@ export function createRemoteMedia(
       if (!ctx || typeof canvas.captureStream !== "function") {
         throw new Error(screenUnavailableError);
       }
-      const initial = QUALITY["720p"];
+      const initial = pickRemoteQuality({ path: link });
+      quality = initial;
       canvas.width = initial.width;
       canvas.height = initial.height;
       deskCanvas = canvas;
@@ -319,7 +349,14 @@ export function createRemoteMedia(
       if (gen !== deskGen || !deskCanvas) {
         return;
       }
+      // A canvas that is not in the document captures black in WebView2.
+      // requestFrame pushes each draw; the frame rate keeps sampling if that call is ignored.
+      canvas.className = "remote-desk-src";
+      canvas.setAttribute("aria-hidden", "true");
+      document.body.appendChild(canvas);
       local = deskCanvas.captureStream(initial.frameRate);
+      deskTrack = local.getVideoTracks()[0] ?? null;
+      deskTrack?.requestFrame?.();
       scheduleDesk(gen, initial.frameRate);
       const conn = peer();
       local.getTracks().forEach((track) => conn.addTrack(track, local as MediaStream));

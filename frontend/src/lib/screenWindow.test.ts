@@ -67,7 +67,8 @@ describe("openScreenWindow", () => {
     expect(handle).not.toBeNull();
     expect(open).toHaveBeenCalledTimes(1);
     const [url, name, features] = open.mock.calls[0];
-    expect(url).toBe("");
+    expect(url).toBe("about:blank");
+    expect(popup.document.querySelector("link[rel=icon]")).toBeTruthy();
     expect(name).toBe("tailcat-screen-share");
     expect(features).toContain("width=800");
     expect(features).toContain("height=600");

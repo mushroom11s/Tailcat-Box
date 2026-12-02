@@ -137,9 +137,10 @@ describe("call records in the transcript", () => {
   it("finds records with chat search", async () => {
     const user = userEvent.setup();
     renderRoom("zh-CN");
-    const search = screen.getByRole("searchbox");
-    await user.type(search, "未接来电");
-    expect(document.querySelector('[data-msgid="c9"]')).toBeTruthy();
-    expect(document.querySelector('[data-msgid="c1"]')).toBeNull();
+    await user.click(screen.getByRole("button", { name: "聊天记录" }));
+    const dialog = screen.getByRole("dialog", { name: "聊天记录" });
+    await user.type(within(dialog).getByRole("searchbox"), "未接来电");
+    expect(dialog.querySelector('[data-msgid="c9"]')).toBeTruthy();
+    expect(dialog.querySelector('[data-msgid="c1"]')).toBeNull();
   });
 });

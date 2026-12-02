@@ -35,6 +35,7 @@ import { NICKNAME_KEY, readNickname } from "./lib/nickname";
 import { shouldAutoShowOnboarding, writeOnboardingSeen } from "./lib/onboarding";
 import { ensureOsNotifications, focusAppWindow, sendOsNotification, type NotifyData } from "./lib/osNotify";
 import { applyRemark, readRemarks, writeRemarks, type RemarkMap } from "./lib/remark";
+import { readRoomNames, writeRoomNames } from "./lib/roomNames";
 import { forgetRoomPin, orderWithPins, readRoomPins, renameRoomPin, toggleRoomPin, writeRoomPins } from "./lib/roomPins";
 import { remarkIsShared, roomPrimaryLabel, roomTooltip } from "./lib/roomLabel";
 import { applyRoomEvent, emptyRoom, type RoomSlice } from "./lib/roomState";
@@ -59,6 +60,7 @@ import {
   resendChatFile,
   removeSSHPeer,
   restartChatRoom,
+  setChatRelay,
   saveChatFile,
   saveSSHPeer,
   sendChatFile,
@@ -158,6 +160,7 @@ function AppShell() {
   const [rooms, setRooms] = useState<Record<string, RoomSlice>>({});
   const [order, setOrder] = useState<string[]>([]);
   const [pins, setPins] = useState<string[]>(() => readRoomPins());
+  const [roomNames, setRoomNames] = useState<Record<string, string>>(() => readRoomNames());
   const [focus, setFocus] = useState("");
   const [lobby, setLobby] = useState(true);
   const [lobbyPeer, setLobbyPeer] = useState("");
@@ -1097,6 +1100,93 @@ function AppShell() {
     }
   }
 
+  function rememberRoomName(address: string, name: string): void {
+    const key = address.trim();
+    if (!key) {
+      return;
+    }
+    setRoomNames((prev) => {
+      const next = { ...prev };
+      if (!name.trim()) {
+        delete next[key];
+      } else {
+        next[key] = name;
+      }
+      writeRoomNames(next);
+      return next;
+    });
+  }
+
+  function moveRoomName(from: string, to: string): void {
+    const oldKey = from.trim();
+    const newKey = to.trim();
+    if (!oldKey || !newKey || oldKey === newKey) {
+      return;
+    }
+    setRoomNames((prev) => {
+      const name = prev[oldKey];
+      if (!name) {
+        return prev;
+      }
+      const next = { ...prev, [newKey]: name };
+      delete next[oldKey];
+      writeRoomNames(next);
+      return next;
+    });
+  }
+
+  async function commitRestart(id: string, keyName: string, sess: Session, patch: Partial<RoomSlice>): Promise<void> {
+    const prev = roomsRef.current[id];
+    // The room was closed while restart was in flight. Do not put it back.
+    if (!prev) {
+      if (sess.ID && sess.ID !== id) {
+        void stopChatRoom(sess.ID);
+      }
+      return;
+    }
+    // A new session id must not overwrite a different room's slice.
+    if (sess.ID !== id && roomsRef.current[sess.ID]) {
+      return;
+    }
+    const address = sess.Address || prev.address;
+    moveRoomName(prev.address, address);
+    let room: RoomSlice = {
+      ...prev,
+      ...patch,
+      id: sess.ID,
+      keyName,
+      address,
+      peer: "",
+      caps: [],
+      messages: prev.messages.slice(),
+      transfers: prev.transfers.slice(),
+      error: sess.Err ? showError(sess.Err) : "",
+    };
+    for (const ev of drain(sess.ID)) {
+      room = applyRoomEvent(room, ev);
+    }
+    const next = { ...roomsRef.current };
+    if (sess.ID !== id) {
+      delete next[id];
+    }
+    next[sess.ID] = room;
+    commitRooms(next);
+    commitOrder(orderRef.current.map((item) => (item === id ? sess.ID : item)));
+    if (sess.ID !== id) {
+      commitPins(renameRoomPin(pinsRef.current, id, sess.ID));
+    }
+    // Only move focus when the user is still on the room that was restarted.
+    if (focusRef.current === id) {
+      commitFocus(sess.ID);
+      if (!lobbyRef.current) {
+        commitLobby(false);
+      }
+    }
+    if (room.error) {
+      pushError(room.error);
+    }
+  }
+
   async function onRestart(keyName: string): Promise<void> {
     const id = focusRef.current;
     if (!id || lobbyRef.current || !roomsRef.current[id]) {
@@ -1105,52 +1195,7 @@ function AppShell() {
     setLiveSignal(null);
     try {
       const sess = await restartChatRoom(id, keyName);
-      const prev = roomsRef.current[id];
-      // The room was closed while restart was in flight. Do not put it back.
-      if (!prev) {
-        if (sess.ID && sess.ID !== id) {
-          void stopChatRoom(sess.ID);
-        }
-        return;
-      }
-      // A new session id must not overwrite a different room's slice.
-      if (sess.ID !== id && roomsRef.current[sess.ID]) {
-        return;
-      }
-      let room: RoomSlice = {
-        ...prev,
-        id: sess.ID,
-        keyName,
-        address: sess.Address || prev.address,
-        peer: "",
-        caps: [],
-        messages: prev.messages.slice(),
-        transfers: prev.transfers.slice(),
-        error: sess.Err ? showError(sess.Err) : "",
-      };
-      for (const ev of drain(sess.ID)) {
-        room = applyRoomEvent(room, ev);
-      }
-      const next = { ...roomsRef.current };
-      if (sess.ID !== id) {
-        delete next[id];
-      }
-      next[sess.ID] = room;
-      commitRooms(next);
-      commitOrder(orderRef.current.map((item) => (item === id ? sess.ID : item)));
-      if (sess.ID !== id) {
-        commitPins(renameRoomPin(pinsRef.current, id, sess.ID));
-      }
-      // Only move focus when the user is still on the room that was restarted.
-      if (focusRef.current === id) {
-        commitFocus(sess.ID);
-        if (!lobbyRef.current) {
-          commitLobby(false);
-        }
-      }
-      if (room.error) {
-        pushError(room.error);
-      }
+      await commitRestart(id, keyName, sess, {});
     } catch (err) {
       const message = showError(err);
       const current = roomsRef.current[id];
@@ -1160,6 +1205,30 @@ function AppShell() {
       }
       if (current.error !== message) {
         commitRooms({ ...roomsRef.current, [id]: { ...current, error: message } });
+      }
+      pushError(message);
+    }
+  }
+
+  async function onSetRelay(token: string): Promise<void> {
+    const id = focusRef.current;
+    const current = id ? roomsRef.current[id] : undefined;
+    if (!id || !current || lobbyRef.current || current.relay === token) {
+      return;
+    }
+    setLiveSignal(null);
+    try {
+      const sess = await setChatRelay(id, token);
+      await commitRestart(id, current.keyName, sess, { relay: token });
+    } catch (err) {
+      const message = showError(err);
+      const latest = roomsRef.current[id];
+      if (!latest) {
+        pushError(message);
+        return;
+      }
+      if (latest.error !== message) {
+        commitRooms({ ...roomsRef.current, [id]: { ...latest, error: message } });
       }
       pushError(message);
     }
@@ -1316,6 +1385,7 @@ function AppShell() {
                         room.peer,
                         remarks,
                         remarkIsShared(room.peer, peers, remarks),
+                        roomNames[room.address] ?? "",
                       );
                       const selected = page === "chat" && !showLobby && focus === id;
                       const pinned = pins.includes(id);
@@ -1424,6 +1494,10 @@ function AppShell() {
               onRemark={(address, raw, commit) => {
                 setRemarks((prev) => applyRemark(prev, address, raw, commit));
               }}
+              relay={chatRoom.relay}
+              onRelay={(token) => void onSetRelay(token)}
+              roomName={roomNames[chatRoom.address] ?? ""}
+              onRoomName={(name) => rememberRoomName(chatRoom.address, name)}
               onConnect={(addr) => connectChatPeer(chatRoom.id, addr)}
               onSend={(body, burn, ttl) => sendChatText(chatRoom.id, body, burn, ttl)}
               onSendVoice={(mime, duration, audio, burn, ttl) =>

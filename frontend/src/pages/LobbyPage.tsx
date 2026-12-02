@@ -110,14 +110,61 @@ export default function LobbyPage({
         <HeadingHelp as="h2" title={t("lobbyTitle")} help={t("lobbyHelper")} />
       </header>
 
-      <div className="glass chat-lobby-panel">
-        <h3>{t("lobbyTempTitle")}</h3>
-        {panelBusy(busy === "temp", t("lobbyCreating"))}
-        {busy === "temp" ? null : (
-          <button className="btn" type="button" disabled={pending} onClick={onCreate}>
-            {t("lobbyCreate")}
-          </button>
-        )}
+      <div className="chat-lobby-top">
+        <div className="glass chat-lobby-panel">
+          <h3>{t("lobbyTempTitle")}</h3>
+          {panelBusy(busy === "temp", t("lobbyCreating"))}
+          {busy === "temp" ? null : (
+            <button className="btn" type="button" disabled={pending} onClick={onCreate}>
+              {t("lobbyCreate")}
+            </button>
+          )}
+        </div>
+
+        <div className="glass chat-lobby-panel">
+          {panelBusy(busy === "connect", t("lobbyConnecting"))}
+          <div className="field">
+            <div className="label-with-help">
+              <label htmlFor="lobby-peer">{t("lobbyPeer")}</label>
+              <HelpTip>{t("lobbyConnectHint")}</HelpTip>
+            </div>
+            <div className="qr-field">
+              <input
+                id="lobby-peer"
+                value={peer}
+                onChange={(ev) => {
+                  setPasteError("");
+                  onPeer(ev.target.value);
+                }}
+                onPaste={onPeerPaste}
+                onKeyDown={onKeyDown}
+                placeholder={t("lobbyPeerPlaceholder")}
+                autoComplete="off"
+              />
+              <QrScanButton
+                iconOnly
+                disabled={pending}
+                accept={acceptPeer}
+                invalidKey="chatAddrError"
+                normalizePastedText={extractShareableAddress}
+                onAccept={(value) => {
+                  setPasteError("");
+                  onPeer(value);
+                }}
+              />
+            </div>
+            {pasteError ? (
+              <p className="err" role="alert">
+                {pasteError}
+              </p>
+            ) : null}
+          </div>
+          {busy === "connect" ? null : (
+            <button className="btn btn-ghost" type="button" disabled={pending} onClick={onConnect}>
+              {t("chatConnect")}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="glass chat-lobby-panel">
@@ -159,51 +206,6 @@ export default function LobbyPage({
             {t("lobbySaveKey")}
           </button>
         </div>
-      </div>
-
-      <div className="glass chat-lobby-panel">
-        {panelBusy(busy === "connect", t("lobbyConnecting"))}
-        <div className="field">
-          <div className="label-with-help">
-            <label htmlFor="lobby-peer">{t("lobbyPeer")}</label>
-            <HelpTip>{t("lobbyConnectHint")}</HelpTip>
-          </div>
-          <div className="qr-field">
-            <input
-              id="lobby-peer"
-              value={peer}
-              onChange={(ev) => {
-                setPasteError("");
-                onPeer(ev.target.value);
-              }}
-              onPaste={onPeerPaste}
-              onKeyDown={onKeyDown}
-              placeholder={t("lobbyPeerPlaceholder")}
-              autoComplete="off"
-            />
-            <QrScanButton
-              iconOnly
-              disabled={pending}
-              accept={acceptPeer}
-              invalidKey="chatAddrError"
-              normalizePastedText={extractShareableAddress}
-              onAccept={(value) => {
-                setPasteError("");
-                onPeer(value);
-              }}
-            />
-          </div>
-          {pasteError ? (
-            <p className="err" role="alert">
-              {pasteError}
-            </p>
-          ) : null}
-        </div>
-        {busy === "connect" ? null : (
-          <button className="btn btn-ghost" type="button" disabled={pending} onClick={onConnect}>
-            {t("chatConnect")}
-          </button>
-        )}
       </div>
 
       {error ? (

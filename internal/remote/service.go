@@ -55,10 +55,20 @@ type side struct {
 	path    string
 	peerOS  string
 	pathGen int
-	room    adapter.Room
-	ctx     context.Context
-	cancel  context.CancelFunc
-	ready   chan string
+	// attempt marks this visit. A frame from the previous visit is ignored.
+	attempt   string
+	room      adapter.Room
+	ctx       context.Context
+	cancel    context.CancelFunc
+	ready     chan string
+	frameBusy bool
+	pingBusy  bool
+	// accepted means this visit was allowed. A trusted computer allows at
+	// once, before the path back to it can carry the answer, so a later
+	// hello from the same visit is answered again.
+	accepted   bool
+	allowBusy  bool
+	allowFails int
 }
 
 func New(ad adapter.ChatAdapter) *Service {
@@ -114,7 +124,33 @@ func (s *Service) StartHost(keyJSON, token string, forever bool) (View, error) {
 	return view, nil
 }
 
-func (s *Service) Connect(raw, mode string) (View, error) {
+// hangupGuest tells the host this visit is over before a new dial replaces it.
+// One short try: the other computer may already be gone, and Connect must not wait out the normal send retries.
+func (s *Service) hangupGuest() {
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "guest" || current.peer == "" || current.attempt == "" || current.room == nil {
+		s.mu.Unlock()
+		return
+	}
+	room := current.room
+	peer := current.peer
+	attempt := current.attempt
+	s.mu.Unlock()
+	frame, err := chat.Pack(map[string]any{"type": "remote-end", "attempt": attempt}, nil)
+	if err != nil {
+		return
+	}
+	sender, ok := room.(adapter.PeerSender)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	_ = sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
+	cancel()
+}
+
+func (s *Service) Connect(raw, mode, keyJSON string) (View, error) {
 	address, token, ok := ParseCode(raw)
 	if !ok {
 		address = strings.TrimSpace(raw)
@@ -124,12 +160,19 @@ func (s *Service) Connect(raw, mode string) (View, error) {
 		return View{}, fmt.Errorf("That is not a Tailcat address.")
 	}
 	mode = normalizeMode(mode)
+	s.hangupGuest()
 	s.finish("")
-	room, ctx, cancel, err := s.listen("")
+	room, ctx, cancel, err := s.listen(keyJSON)
 	if err != nil {
 		return View{}, err
 	}
-	current := &side{role: "guest", state: "waiting", peer: address, mode: mode, room: room, ctx: ctx, cancel: cancel, ready: make(chan string, 1)}
+	attempt, err := randomToken()
+	if err != nil {
+		cancel()
+		_ = room.Close()
+		return View{}, err
+	}
+	current := &side{role: "guest", state: "waiting", peer: address, mode: mode, attempt: attempt, room: room, ctx: ctx, cancel: cancel, ready: make(chan string, 1)}
 	s.mu.Lock()
 	s.side = current
 	s.mu.Unlock()
@@ -149,29 +192,104 @@ func (s *Service) Connect(raw, mode string) (View, error) {
 		return View{}, fmt.Errorf("Could not reach the other computer.")
 	}
 	s.watchPath(current)
-	if err := s.send(current, map[string]any{"type": "remote-hello", "mode": mode, "from": addr, "token": token, "os": sysinfo.OSVersion()}); err != nil {
+	hello := map[string]any{"type": "remote-hello", "mode": mode, "from": addr, "token": token, "os": sysinfo.OSVersion(), "attempt": attempt}
+	if err := s.send(current, hello); err != nil {
 		s.finish("Could not reach the other computer.")
 		return View{}, fmt.Errorf("Could not reach the other computer.")
 	}
+	go s.repeatHello(current, hello)
 	view := s.snapshot()
 	s.publish(view)
 	return view, nil
 }
 
+// repeatHello keeps asking until the host answers. The first hello can arrive
+// before the path back to this computer is ready, which is when a trusted
+// host allows immediately and its reply is lost.
+func (s *Service) repeatHello(current *side, meta map[string]any) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for n := 0; n < 8; n++ {
+		select {
+		case <-current.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		s.mu.Lock()
+		waiting := s.side == current && current.state == "waiting"
+		s.mu.Unlock()
+		if !waiting {
+			return
+		}
+		_ = s.sendQuick(current, meta)
+	}
+	s.mu.Lock()
+	still := s.side == current && current.state == "waiting"
+	s.mu.Unlock()
+	if still {
+		s.finishSide(current, "Could not reach the other computer.")
+	}
+}
+
 func (s *Service) Allow() error {
 	s.mu.Lock()
 	current := s.side
-	if current == nil || current.role != "host" || current.state != "incoming" {
+	if current == nil || current.role != "host" || (current.state != "incoming" && current.state != "live") {
 		s.mu.Unlock()
 		return fmt.Errorf("There is no request to allow.")
 	}
-	current.state = "live"
-	view := current.view()
+	current.accepted = true
 	s.mu.Unlock()
-	if err := s.send(current, map[string]any{"type": "remote-allow", "os": sysinfo.OSVersion()}); err != nil {
-		s.finish("Could not reach the other computer.")
+	return s.deliverAllow(current)
+}
+
+// deliverAllow tells the guest the screen is open. The visit stays incoming
+// until that reply is actually sent, so this computer does not claim it is
+// being controlled while the other side is still waiting.
+func (s *Service) deliverAllow(current *side) error {
+	s.mu.Lock()
+	if s.side != current || current == nil || !current.accepted || current.allowBusy {
+		s.mu.Unlock()
+		return nil
+	}
+	if current.state != "incoming" && current.state != "live" {
+		s.mu.Unlock()
+		return fmt.Errorf("There is no request to allow.")
+	}
+	current.allowBusy = true
+	attempt := current.attempt
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.side == current {
+			current.allowBusy = false
+		}
+		s.mu.Unlock()
+	}()
+	if err := s.sendQuick(current, map[string]any{"type": "remote-allow", "os": sysinfo.OSVersion(), "attempt": attempt}); err != nil {
+		s.mu.Lock()
+		if s.side == current {
+			current.allowFails++
+			fails := current.allowFails
+			s.mu.Unlock()
+			if fails >= 3 {
+				s.returnToListen("Could not reach the other computer.")
+			}
+		} else {
+			s.mu.Unlock()
+		}
 		return fmt.Errorf("Could not reach the other computer.")
 	}
+	s.mu.Lock()
+	if s.side != current {
+		s.mu.Unlock()
+		return nil
+	}
+	current.state = "live"
+	current.err = ""
+	current.allowFails = 0
+	view := current.view()
+	s.mu.Unlock()
 	s.publish(view)
 	return nil
 }
@@ -183,20 +301,54 @@ func (s *Service) Deny() error {
 		s.mu.Unlock()
 		return fmt.Errorf("There is no request to deny.")
 	}
+	attempt := current.attempt
+	peer := current.peer
 	s.mu.Unlock()
-	_ = s.send(current, map[string]any{"type": "remote-deny"})
-	s.finish("The request was declined.")
+	if peer != "" {
+		_ = s.sendTo(current, peer, map[string]any{"type": "remote-deny", "attempt": attempt})
+	}
+	s.returnToListen("")
 	return nil
 }
 
 func (s *Service) End() {
 	s.mu.Lock()
 	current := s.side
-	s.mu.Unlock()
-	if current != nil {
-		_ = s.send(current, map[string]any{"type": "remote-end"})
+	if current == nil || s.side != current {
+		s.mu.Unlock()
+		return
 	}
-	s.finish("")
+	s.side = nil
+	current.state = "ended"
+	view := current.view()
+	room := current.room
+	peer := current.peer
+	attempt := current.attempt
+	cancel := current.cancel
+	s.mu.Unlock()
+	// The button must clear before the peer is told. sendTo retries for many
+	// seconds when the other computer is already gone.
+	s.publish(view)
+	go s.closeAfterNotice(room, peer, attempt, cancel)
+}
+
+func (s *Service) closeAfterNotice(room adapter.Room, peer, attempt string, cancel context.CancelFunc) {
+	if room != nil && peer != "" && attempt != "" {
+		frame, err := chat.Pack(map[string]any{"type": "remote-end", "attempt": attempt}, nil)
+		if err == nil {
+			if sender, ok := room.(adapter.PeerSender); ok {
+				ctx, cancelSend := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+				_ = sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
+				cancelSend()
+			}
+		}
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if room != nil {
+		_ = room.Close()
+	}
 }
 
 func (s *Service) SendSignal(metaJSON string) error {
@@ -243,6 +395,74 @@ func (s *Service) SendInput(in Input) error {
 		payload["down"] = in.Down
 	}
 	return s.send(current, payload)
+}
+
+// SendFrame delivers one desktop JPEG to the computer that is watching.
+// A frame already on the way is dropped so the picture never queues ahead of the mouse.
+func (s *Service) SendFrame(jpeg string) {
+	jpeg = strings.TrimSpace(jpeg)
+	if jpeg == "" || len(jpeg) > 1_500_000 {
+		return
+	}
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "host" || current.state != "live" || current.peer == "" || current.room == nil || current.frameBusy {
+		s.mu.Unlock()
+		return
+	}
+	current.frameBusy = true
+	peer := current.peer
+	room := current.room
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			if s.side == current {
+				current.frameBusy = false
+			}
+			s.mu.Unlock()
+		}()
+		frame, err := chat.Pack(map[string]any{"type": "remote-frame", "jpeg": jpeg}, nil)
+		if err != nil {
+			return
+		}
+		sender, ok := room.(adapter.PeerSender)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
+		cancel()
+	}()
+}
+
+// SendPing asks the host to echo an id. The guest uses the round trip as the
+// latency shown on the status light. A ping already on the way is dropped.
+func (s *Service) SendPing(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 64 {
+		return
+	}
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "guest" || current.state != "live" || current.peer == "" || current.room == nil || current.pingBusy {
+		s.mu.Unlock()
+		return
+	}
+	current.pingBusy = true
+	peer := current.peer
+	room := current.room
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			if s.side == current {
+				current.pingBusy = false
+			}
+			s.mu.Unlock()
+		}()
+		_ = sendOnce(room, peer, map[string]any{"type": "remote-ping", "id": id})
+	}()
 }
 
 func (s *Service) listen(keyJSON string) (adapter.Room, context.Context, context.CancelFunc, error) {
@@ -347,6 +567,12 @@ func (s *Service) readLoop(current *side) {
 }
 
 func (s *Service) onFrame(current *side, frame []byte) {
+	s.mu.Lock()
+	if s.side != current {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
 	meta, _, err := chat.Unpack(frame)
 	if err != nil {
 		return
@@ -363,39 +589,58 @@ func (s *Service) onFrame(current *side, frame []byte) {
 			return
 		}
 		gotToken, _ := meta["token"].(string)
+		gotAttempt, _ := meta["attempt"].(string)
 		s.mu.Lock()
 		expect := ""
 		if s.side == current {
 			expect = current.token
 		}
-		room := current.room
 		s.mu.Unlock()
 		if expect != "" && gotToken != expect {
-			if room != nil {
-				_ = room.SetPeer(from)
-			}
-			_ = s.send(current, map[string]any{"type": "remote-deny"})
+			// Answer that guest only. Do not point the live visit at them.
+			_ = s.sendTo(current, from, map[string]any{"type": "remote-deny", "attempt": gotAttempt})
 			return
 		}
 		mode := normalizeMode(fmt.Sprint(meta["mode"]))
 		s.mu.Lock()
-		if s.side != current || (current.state != "listening" && current.state != "incoming") {
+		if s.side != current || (current.state != "listening" && current.state != "incoming" && current.state != "live") {
 			s.mu.Unlock()
 			return
 		}
+		oldPeer := current.peer
+		oldAttempt := current.attempt
+		if current.accepted && from == current.peer && gotAttempt == current.attempt && (current.state == "incoming" || current.state == "live") {
+			live := current.state == "live"
+			busy := current.allowBusy
+			s.mu.Unlock()
+			if !live && !busy {
+				go func() { _ = s.deliverAllow(current) }()
+			}
+			return
+		}
+		current.accepted = false
+		current.allowFails = 0
 		current.peer = from
+		current.attempt = gotAttempt
 		current.mode = mode
 		current.state = "incoming"
+		current.err = ""
+		current.path = ""
 		if os, ok := meta["os"].(string); ok {
 			current.peerOS = strings.TrimSpace(os)
 		}
-		_ = current.room.SetPeer(from)
-		view := current.view()
+		room := current.room
 		s.mu.Unlock()
+		if oldPeer != "" && oldPeer != from {
+			_ = s.sendTo(current, oldPeer, map[string]any{"type": "remote-end", "attempt": oldAttempt})
+		}
+		if room != nil {
+			_ = room.SetPeer(from)
+		}
 		s.watchPath(current)
-		s.publish(view)
+		s.publish(s.snapshot())
 	case "remote-allow":
-		if current.role != "guest" {
+		if current.role != "guest" || !s.sameAttempt(current, meta) {
 			return
 		}
 		s.mu.Lock()
@@ -411,11 +656,57 @@ func (s *Service) onFrame(current *side, frame []byte) {
 		s.mu.Unlock()
 		s.publish(view)
 	case "remote-deny":
-		s.finish("The other computer declined.")
+		if !s.sameAttempt(current, meta) {
+			return
+		}
+		s.finishSide(current, "The other computer declined.")
 	case "remote-end":
-		s.finish("")
+		if !s.sameAttempt(current, meta) {
+			return
+		}
+		s.mu.Lock()
+		hosting := s.side == current && current.role == "host"
+		s.mu.Unlock()
+		if hosting {
+			s.returnToListen("")
+			return
+		}
+		s.finishSide(current, "")
 	case "remote-input":
 		s.applyRemote(current, meta)
+	case "remote-ping":
+		if current.role != "host" || current.state != "live" {
+			return
+		}
+		id, _ := meta["id"].(string)
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > 64 || current.room == nil || current.peer == "" {
+			return
+		}
+		room := current.room
+		peer := current.peer
+		go func() {
+			_ = sendOnce(room, peer, map[string]any{"type": "remote-pong", "id": id})
+		}()
+	case "remote-pong":
+		if current.role != "guest" || current.state != "live" {
+			return
+		}
+		id, _ := meta["id"].(string)
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		s.emit(adapter.Event{SessionID: "remote", Kind: "remote-pong", Data: id})
+	case "remote-frame":
+		if current.role != "guest" || current.state != "live" {
+			return
+		}
+		jpeg, _ := meta["jpeg"].(string)
+		if jpeg == "" {
+			return
+		}
+		s.emit(adapter.Event{SessionID: "remote", Kind: "remote-frame", Data: jpeg})
 	case "rtc-offer", "rtc-answer", "rtc-hangup":
 		raw, ok := chat.RawMeta(frame)
 		if ok {
@@ -493,14 +784,32 @@ func inputFromMeta(meta map[string]any) Input {
 }
 
 func (s *Service) send(current *side, meta map[string]any) error {
-	if current == nil || current.room == nil || current.peer == "" && meta["type"] != "remote-hello" {
-		if current == nil || current.room == nil {
+	if current == nil || current.room == nil {
+		return fmt.Errorf("no peer")
+	}
+	peer := current.peer
+	if peer == "" {
+		if meta["type"] != "remote-hello" {
 			return fmt.Errorf("no peer")
 		}
+		s.mu.Lock()
+		peer = current.peer
+		s.mu.Unlock()
+	}
+	return s.sendTo(current, peer, meta)
+}
+
+func (s *Service) sendTo(current *side, peer string, meta map[string]any) error {
+	if current == nil || current.room == nil || peer == "" {
+		return fmt.Errorf("no peer")
 	}
 	frame, err := chat.Pack(meta, nil)
 	if err != nil {
 		return err
+	}
+	sender, ok := current.room.(adapter.PeerSender)
+	if !ok {
+		return fmt.Errorf("no peer")
 	}
 	var last error
 	for attempt := 0; attempt < 6; attempt++ {
@@ -508,7 +817,7 @@ func (s *Service) send(current *side, meta map[string]any) error {
 			time.Sleep(time.Duration(attempt) * 400 * time.Millisecond)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		last = current.room.SendEnvelope(ctx, portRemote, frame)
+		last = sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
 		cancel()
 		if last == nil {
 			return nil
@@ -517,10 +826,106 @@ func (s *Service) send(current *side, meta map[string]any) error {
 	return last
 }
 
+// sendQuick is the reply path for allow and a repeated hello. A failed dial
+// must be retried on a fresh client instead of waiting out one long timeout.
+func (s *Service) sendQuick(current *side, meta map[string]any) error {
+	if current == nil || current.room == nil || current.peer == "" {
+		return fmt.Errorf("no peer")
+	}
+	frame, err := chat.Pack(meta, nil)
+	if err != nil {
+		return err
+	}
+	sender, ok := current.room.(adapter.PeerSender)
+	if !ok {
+		return fmt.Errorf("no peer")
+	}
+	peer := current.peer
+	var last error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			time.Sleep(300 * time.Millisecond)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		last = sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
+		cancel()
+		if last == nil {
+			return nil
+		}
+	}
+	return last
+}
+
+func sendOnce(room adapter.Room, peer string, meta map[string]any) error {
+	if room == nil || peer == "" {
+		return fmt.Errorf("no peer")
+	}
+	frame, err := chat.Pack(meta, nil)
+	if err != nil {
+		return err
+	}
+	sender, ok := room.(adapter.PeerSender)
+	if !ok {
+		return fmt.Errorf("no peer")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	return sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
+}
+
+// returnToListen drops the current guest and keeps the host code listening.
+// A failed or finished visit must not turn the control code off.
+func (s *Service) returnToListen(errText string) {
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "host" || current.room == nil {
+		s.mu.Unlock()
+		if current != nil && current.role != "host" {
+			s.finish(errText)
+		}
+		return
+	}
+	current.state = "listening"
+	current.peer = ""
+	current.attempt = ""
+	current.path = ""
+	current.peerOS = ""
+	current.mode = ""
+	current.err = errText
+	current.accepted = false
+	current.allowBusy = false
+	current.allowFails = 0
+	current.pathGen++
+	room := current.room
+	view := current.view()
+	s.mu.Unlock()
+	_ = room.SetPeer("")
+	s.publish(view)
+}
+
+func (s *Service) sameAttempt(current *side, meta map[string]any) bool {
+	got, _ := meta["attempt"].(string)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.side != current || current.attempt == "" || got == "" {
+		return false
+	}
+	return got == current.attempt
+}
+
 func (s *Service) finish(errText string) {
 	s.mu.Lock()
 	current := s.side
+	s.mu.Unlock()
+	s.finishSide(current, errText)
+}
+
+func (s *Service) finishSide(current *side, errText string) {
 	if current == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.side != current {
 		s.mu.Unlock()
 		return
 	}

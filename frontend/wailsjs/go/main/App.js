@@ -26,8 +26,8 @@ export function ConnectChatPeer(arg1, arg2) {
   return window['go']['main']['App']['ConnectChatPeer'](arg1, arg2);
 }
 
-export function ConnectRemote(arg1, arg2) {
-  return window['go']['main']['App']['ConnectRemote'](arg1, arg2);
+export function ConnectRemote(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ConnectRemote'](arg1, arg2, arg3);
 }
 
 export function CreateKey(arg1, arg2, arg3) {
@@ -170,6 +170,10 @@ export function ParseAddr(arg1) {
   return window['go']['main']['App']['ParseAddr'](arg1);
 }
 
+export function ProbeDERP() {
+  return window['go']['main']['App']['ProbeDERP']();
+}
+
 export function RaisePrompt(arg1) {
   return window['go']['main']['App']['RaisePrompt'](arg1);
 }
@@ -266,12 +270,24 @@ export function SendRelayShare(arg1) {
   return window['go']['main']['App']['SendRelayShare'](arg1);
 }
 
+export function SendRemoteFrame(arg1) {
+  return window['go']['main']['App']['SendRemoteFrame'](arg1);
+}
+
 export function SendRemoteInput(arg1) {
   return window['go']['main']['App']['SendRemoteInput'](arg1);
 }
 
+export function SendRemotePing(arg1) {
+  return window['go']['main']['App']['SendRemotePing'](arg1);
+}
+
 export function SendRemoteSignal(arg1) {
   return window['go']['main']['App']['SendRemoteSignal'](arg1);
+}
+
+export function SetChatRelay(arg1, arg2) {
+  return window['go']['main']['App']['SetChatRelay'](arg1, arg2);
 }
 
 export function SetDERPAuto(arg1) {
