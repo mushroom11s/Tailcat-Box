@@ -95,6 +95,20 @@ class FakePC {
     this.tracks.push(track);
   }
 
+  channels: string[] = [];
+
+  createDataChannel(label: string): RTCDataChannel {
+    this.channels.push(label);
+    return {
+      label,
+      readyState: "open",
+      bufferedAmount: 0,
+      binaryType: "arraybuffer",
+      send: () => undefined,
+      addEventListener: () => undefined,
+    } as unknown as RTCDataChannel;
+  }
+
   async createOffer(): Promise<{ type: string; sdp: string }> {
     return { type: "offer", sdp: "v=0" };
   }
@@ -160,7 +174,7 @@ function setup(extra?: {
 }
 
 describe("live WebRTC signaling", () => {
-  it("sends one voice offer after ICE gathering completes, with only the Google STUN server", async () => {
+  it("sends one voice offer after ICE gathering completes, with the public STUN servers", async () => {
     const { call, sent } = setup();
     await call.start("voice");
     expect(sent).toHaveLength(1);
@@ -188,13 +202,55 @@ describe("live WebRTC signaling", () => {
     await call.start("video");
     expect(getUserMedia).toHaveBeenCalledWith({ audio: true, video: true });
     await call.start("screen");
-    expect(getDisplayMedia).toHaveBeenCalledWith({ video: true, audio: true });
+    expect(getDisplayMedia).toHaveBeenCalledWith({
+      video: { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 60, max: 60 } },
+      audio: true,
+    });
     expect(sent.map((meta) => meta.mode)).toEqual(["video", "screen"]);
     expect(sent.some((meta) => meta.type === "rtc-hangup")).toBe(false);
     expect(FakePC.instances[0]?.closed).toBe(true);
     screen.getVideoTracks()[0]?.end();
     await vi.waitFor(() => expect(sent.at(-1)?.type).toBe("rtc-hangup"));
     expect(call.snapshot().phase).toBe("idle");
+    expect(call.snapshot().error).toBe("");
+  });
+
+  it("sends the desktop grab on a data channel instead of the browser capture", async () => {
+    const startDeskGrab = vi.fn(async () => true);
+    const stopDeskGrab = vi.fn();
+    const { call, getDisplayMedia } = setup();
+    const opened = createLiveCall({
+      send: async () => undefined,
+      devices: () => ({ getDisplayMedia, startDeskGrab, stopDeskGrab }),
+      PeerConnection: () => PeerConnection,
+    });
+    await opened.start("screen");
+    expect(startDeskGrab).toHaveBeenCalledOnce();
+    expect(getDisplayMedia).not.toHaveBeenCalled();
+    expect(FakePC.instances.at(-1)?.channels).toEqual(["tailcat-desk"]);
+    await opened.hangup();
+    expect(stopDeskGrab).toHaveBeenCalled();
+    expect(call.snapshot().phase).toBe("idle");
+  });
+
+  it("retries screen share without audio when system audio is unavailable", async () => {
+    const picture = fakeStream(["video"]);
+    const getDisplayMedia = vi.fn(async (constraints: MediaStreamConstraints) => {
+      if (constraints.audio) {
+        const err = new Error("audio");
+        err.name = "NotSupportedError";
+        throw err;
+      }
+      return picture as unknown as MediaStream;
+    });
+    const { call, sent } = setup({ getDisplayMedia });
+    await call.start("screen");
+    expect(getDisplayMedia).toHaveBeenCalledTimes(2);
+    expect(getDisplayMedia).toHaveBeenLastCalledWith({
+      video: { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 60, max: 60 } },
+      audio: false,
+    });
+    expect(sent[0]?.mode).toBe("screen");
     expect(call.snapshot().error).toBe("");
   });
 

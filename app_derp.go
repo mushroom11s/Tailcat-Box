@@ -235,6 +235,21 @@ func (a *App) RefreshDERPQuotas() (derpscan.Status, error) {
 	return a.derp.RefreshQuotas(ctx), nil
 }
 
+// ProbeDERP retests third-party relays that are already saved.
+// It does not search, so it does not spend API quota.
+func (a *App) ProbeDERP() (derpscan.Status, error) {
+	if a.derp == nil {
+		return derpscan.Status{}, nil
+	}
+	parent := a.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
+	defer cancel()
+	return a.derp.ProbeSaved(ctx)
+}
+
 // ScanDERP searches and probes relays now.
 func (a *App) ScanDERP() (derpscan.Status, error) {
 	if a.derp == nil {

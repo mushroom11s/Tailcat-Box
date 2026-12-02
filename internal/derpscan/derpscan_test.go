@@ -232,6 +232,32 @@ func TestScanKeepsHealthyRelaysAndSuggestsFastest(t *testing.T) {
 	}
 }
 
+func TestProbeSavedRetestsWithoutSearching(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.m.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	queries := len(h.queries)
+	h.net.set(901, 180*time.Millisecond)
+	h.net.set(900, 0)
+	st, err := h.m.ProbeSaved(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.queries) != queries {
+		t.Fatalf("speed test searched again: %v", h.queries)
+	}
+	if st.Probing {
+		t.Fatal("probe still marked running")
+	}
+	if len(st.Candidates) != 2 || st.Candidates[0].RegionID != 901 || st.Candidates[0].LatencyMS != 180 {
+		t.Fatalf("candidates = %+v", st.Candidates)
+	}
+	if st.Candidates[1].LatencyMS != 0 {
+		t.Fatalf("down relay = %+v", st.Candidates[1])
+	}
+}
+
 func TestLocalMapServesOnlyHealthyRegions(t *testing.T) {
 	h := newHarness(t)
 	if _, err := h.m.Scan(context.Background()); err != nil {

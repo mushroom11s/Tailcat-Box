@@ -34,7 +34,12 @@ export function roomPrimaryLabel(
   peer = "",
   remarks: RemarkMap = {},
   duplicate = false,
+  name = "",
 ): string {
+  const custom = name.trim();
+  if (custom) {
+    return custom;
+  }
   const remark = remarkFor(remarks, peer);
   if (remark) {
     if (duplicate && address) {

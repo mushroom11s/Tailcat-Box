@@ -19,9 +19,14 @@ const (
 	errFileVerify = "File failed verification."
 	modeResume    = "resume"
 	modeFull      = "full"
+	statusMeta    = "meta"
 	statusActive  = "active"
 	statusError   = "error"
 	statusDone    = "done"
+
+	// maxWirePreview keeps the metadata frame small. Larger pictures still
+	// show on the sender immediately; the receiver gets the name first.
+	maxWirePreview = 192 << 10
 )
 
 type fileJob struct {
@@ -30,8 +35,9 @@ type fileJob struct {
 	name  string
 	mime  string
 	size  int64
-	sha   string
-	burn  bool
+	sha     string
+	preview string
+	burn    bool
 	ttl   int
 	ready bool
 }
@@ -42,8 +48,11 @@ type Transfer struct {
 	Size   int64  `json:"size"`
 	Mode   string `json:"mode"`
 	Status string `json:"status,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Error  string `json:"error,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Mime    string `json:"mime,omitempty"`
+	Preview string `json:"preview,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Dir     string `json:"dir,omitempty"`
 }
 
 func (s *Service) SetDataDir(dir string) {
@@ -291,6 +300,9 @@ func (s *Service) runJob(ctx context.Context, job *fileJob) {
 		job.size = size
 		job.ready = true
 	}
+	if job.preview == "" {
+		job.preview = previewFromPath(job)
+	}
 	caps := s.PeerCaps()
 	if !hasCap(caps, "resume") {
 		s.sendFull(ctx, job)
@@ -310,14 +322,19 @@ func (s *Service) sendFull(ctx context.Context, job *fileJob) {
 		s.failJob(job, err.Error())
 		return
 	}
-	meta := map[string]any{"type": "file", "name": job.name, "mime": job.mime}
+	s.announce(job)
+	if err := s.sendFileMeta(ctx, room, job); err != nil {
+		s.failJob(job, errUnreachable)
+		return
+	}
+	meta := map[string]any{"type": "file", "id": job.id, "name": job.name, "mime": job.mime}
 	applyBurn(meta, job.burn, job.ttl)
 	frame, err := Pack(meta, payload)
 	if err != nil {
 		s.failJob(job, err.Error())
 		return
 	}
-	s.noteTransfer(sid, Transfer{ID: job.id, Offset: 0, Size: job.size, Mode: modeFull, Status: statusActive, Name: job.name})
+	s.noteTransfer(sid, Transfer{ID: job.id, Offset: 0, Size: job.size, Mode: modeFull, Status: statusActive, Name: job.name, Mime: job.mime, Preview: job.preview})
 	if err := s.dial(ctx, room, portFiles, frame); err != nil {
 		s.failJob(job, errUnreachable)
 		return
@@ -336,6 +353,7 @@ const (
 )
 
 func (s *Service) sendResume(ctx context.Context, job *fileJob) {
+	s.announce(job)
 	fails := 0
 	for {
 		if ctx.Err() != nil {
@@ -357,7 +375,7 @@ func (s *Service) sendResume(ctx context.Context, job *fileJob) {
 		if offset > job.size {
 			offset = job.size
 		}
-		s.noteTransfer(s.sessionID(), Transfer{ID: job.id, Offset: offset, Size: job.size, Mode: modeResume, Status: statusActive, Name: job.name})
+		s.noteTransfer(s.sessionID(), Transfer{ID: job.id, Offset: offset, Size: job.size, Mode: modeResume, Status: statusActive, Name: job.name, Mime: job.mime, Preview: job.preview})
 		if offset >= job.size {
 			s.finishResume(job)
 			return
@@ -403,7 +421,7 @@ func (s *Service) sendResume(ctx context.Context, job *fileJob) {
 			}
 			fails = 0
 			offset += int64(len(chunk))
-			s.noteTransfer(s.sessionID(), Transfer{ID: job.id, Offset: offset, Size: job.size, Mode: modeResume, Status: statusActive, Name: job.name})
+			s.noteTransfer(s.sessionID(), Transfer{ID: job.id, Offset: offset, Size: job.size, Mode: modeResume, Status: statusActive, Name: job.name, Mime: job.mime, Preview: job.preview})
 		}
 		if offset >= job.size {
 			s.finishResume(job)
@@ -451,6 +469,9 @@ func (s *Service) handshake(ctx context.Context, job *fileJob) (int64, handshake
 		"sha256":  job.sha,
 		"replyTo": local,
 	}
+	if preview := wirePreview(job.preview); preview != "" {
+		meta["preview"] = preview
+	}
 	applyBurn(meta, job.burn, job.ttl)
 	frame, err := Pack(meta, nil)
 	if err != nil {
@@ -490,7 +511,42 @@ func (s *Service) failJob(job *fileJob, message string) {
 	if !hasCap(s.PeerCaps(), "resume") {
 		mode = modeFull
 	}
-	s.noteTransfer(sid, Transfer{ID: job.id, Offset: 0, Size: job.size, Mode: mode, Status: statusError, Name: job.name, Error: message})
+	s.noteTransfer(sid, Transfer{ID: job.id, Offset: 0, Size: job.size, Mode: mode, Status: statusError, Name: job.name, Mime: job.mime, Preview: job.preview, Error: message})
+}
+
+// announce shows the file on this side before any bytes move.
+func (s *Service) announce(job *fileJob) {
+	s.noteTransfer(s.sessionID(), Transfer{
+		ID: job.id, Offset: 0, Size: job.size, Mode: s.fileMode(), Status: statusMeta,
+		Name: job.name, Mime: job.mime, Preview: job.preview,
+	})
+}
+
+func (s *Service) fileMode() string {
+	if hasCap(s.PeerCaps(), "resume") {
+		return modeResume
+	}
+	return modeFull
+}
+
+// sendFileMeta tells the other side what is coming, with no file bytes.
+func (s *Service) sendFileMeta(ctx context.Context, room adapter.Room, job *fileJob) error {
+	meta := map[string]any{
+		"type": "file-meta",
+		"id":   job.id,
+		"name": job.name,
+		"mime": job.mime,
+		"size": job.size,
+	}
+	if preview := wirePreview(job.preview); preview != "" {
+		meta["preview"] = preview
+	}
+	applyBurn(meta, job.burn, job.ttl)
+	frame, err := Pack(meta, nil)
+	if err != nil {
+		return err
+	}
+	return s.dial(ctx, room, portControl, frame)
 }
 
 func (s *Service) clearFailed(id string) {
@@ -500,14 +556,28 @@ func (s *Service) clearFailed(id string) {
 }
 
 func (s *Service) noteTransfer(sessionID string, tr Transfer) {
+	if tr.Dir == "" {
+		tr.Dir = "out"
+	}
 	s.mu.Lock()
 	replaced := false
 	for i := range s.transfers {
-		if s.transfers[i].ID == tr.ID {
-			s.transfers[i] = tr
-			replaced = true
-			break
+		if s.transfers[i].ID != tr.ID {
+			continue
 		}
+		prev := s.transfers[i]
+		if tr.Preview == "" {
+			tr.Preview = prev.Preview
+		}
+		if tr.Mime == "" {
+			tr.Mime = prev.Mime
+		}
+		if tr.Name == "" {
+			tr.Name = prev.Name
+		}
+		s.transfers[i] = tr
+		replaced = true
+		break
 	}
 	if !replaced {
 		s.transfers = append(s.transfers, tr)
@@ -573,7 +643,8 @@ func (s *Service) sessionID() string {
 	return s.sess.ID
 }
 
-func (s *Service) onFileBegin(meta map[string]any) {
+func (s *Service) onFileBegin(sessionID string, meta map[string]any) {
+	s.showIncomingFile(sessionID, meta)
 	id, _ := meta["id"].(string)
 	if !validTransferID(id) {
 		return
@@ -641,7 +712,7 @@ func (s *Service) onFileChunk(sessionID string, meta map[string]any, payload []b
 		return
 	}
 	if size > 0 && got < size {
-		s.noteTransfer(sessionID, Transfer{ID: id, Offset: got, Size: size, Mode: modeResume, Status: statusActive, Name: name})
+		s.noteTransfer(sessionID, Transfer{ID: id, Offset: got, Size: size, Mode: modeResume, Status: statusActive, Name: name, Dir: "in"})
 		return
 	}
 	if size > 0 && got != size {
@@ -651,7 +722,7 @@ func (s *Service) onFileChunk(sessionID string, meta map[string]any, payload []b
 	if err != nil || (want != "" && sum != want) {
 		_ = os.Remove(partial)
 		s.addSystem(sessionID, "file-verify", errFileVerify)
-		s.noteTransfer(sessionID, Transfer{ID: id, Offset: 0, Size: size, Mode: modeResume, Status: statusError, Name: name, Error: errFileVerify})
+		s.noteTransfer(sessionID, Transfer{ID: id, Offset: 0, Size: size, Mode: modeResume, Status: statusError, Name: name, Error: errFileVerify, Dir: "in"})
 		return
 	}
 	dest, err := moveToInbox(root, id, partial)
@@ -660,7 +731,26 @@ func (s *Service) onFileChunk(sessionID string, meta map[string]any, payload []b
 	}
 	body, _ := os.ReadFile(dest)
 	s.addIncomingFile(sessionID, id, name, mimeType, size, dest, burn, ttl, previewOf(mimeType, body))
-	s.noteTransfer(sessionID, Transfer{ID: id, Offset: size, Size: size, Mode: modeResume, Status: statusDone, Name: name})
+	s.noteTransfer(sessionID, Transfer{ID: id, Offset: size, Size: size, Mode: modeResume, Status: statusDone, Name: name, Dir: "in"})
+}
+
+func (s *Service) showIncomingFile(sessionID string, meta map[string]any) {
+	id, _ := meta["id"].(string)
+	if !validTransferID(id) {
+		return
+	}
+	name, err := cleanFileName(stringField(meta, "name"))
+	if err != nil {
+		return
+	}
+	mimeType := stringField(meta, "mime")
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	s.noteTransfer(sessionID, Transfer{
+		ID: id, Offset: 0, Size: asInt(meta["size"]), Mode: modeResume, Status: statusMeta,
+		Name: name, Mime: mimeType, Preview: wirePreview(stringField(meta, "preview")), Dir: "in",
+	})
 }
 
 func (s *Service) onWholeFile(sessionID string, meta map[string]any, payload []byte) {
@@ -673,7 +763,10 @@ func (s *Service) onWholeFile(sessionID string, meta map[string]any, payload []b
 		mimeType = "application/octet-stream"
 	}
 	burn, ttl := readBurn(meta)
-	id := newUUID()
+	id, _ := meta["id"].(string)
+	if !validTransferID(id) {
+		id = newUUID()
+	}
 	root := s.rootDir()
 	dest := ""
 	if root != "" {
@@ -682,6 +775,7 @@ func (s *Service) onWholeFile(sessionID string, meta map[string]any, payload []b
 		}
 	}
 	s.addIncomingFile(sessionID, id, name, mimeType, int64(len(payload)), dest, burn, ttl, previewOf(mimeType, payload))
+	s.noteTransfer(sessionID, Transfer{ID: id, Offset: int64(len(payload)), Size: int64(len(payload)), Mode: modeFull, Status: statusDone, Name: name, Mime: mimeType, Dir: "in"})
 }
 
 func (s *Service) deliverOffset(id string, offset int64) {
@@ -748,6 +842,24 @@ func (s *Service) deleteManaged(root, path string) {
 func stringField(meta map[string]any, key string) string {
 	v, _ := meta[key].(string)
 	return v
+}
+
+func previewFromPath(job *fileJob) string {
+	if job == nil || !strings.HasPrefix(job.mime, "image/") || job.size <= 0 || job.size > 8<<20 {
+		return ""
+	}
+	data, err := os.ReadFile(job.path)
+	if err != nil {
+		return ""
+	}
+	return previewOf(job.mime, data)
+}
+
+func wirePreview(preview string) string {
+	if len(preview) == 0 || len(preview) > maxWirePreview || !strings.HasPrefix(preview, "data:image/") {
+		return ""
+	}
+	return preview
 }
 
 func previewOf(mimeType string, data []byte) string {

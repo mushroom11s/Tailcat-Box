@@ -315,8 +315,10 @@ func (s *Service) onInbound(sessionID string, ev adapter.ChatEvent) {
 		s.addText(sessionID, "in", string(payload), burn, ttl)
 	case "file":
 		s.onWholeFile(sessionID, meta, payload)
+	case "file-meta":
+		s.showIncomingFile(sessionID, meta)
 	case "file-begin":
-		s.onFileBegin(meta)
+		s.onFileBegin(sessionID, meta)
 	case "file-chunk":
 		s.onFileChunk(sessionID, meta, payload)
 	case "file-offset":

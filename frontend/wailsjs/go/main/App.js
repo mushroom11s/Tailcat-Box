@@ -10,6 +10,10 @@ export function AllowRemote() {
   return window['go']['main']['App']['AllowRemote']();
 }
 
+export function ArmRemoteKeys(arg1) {
+  return window['go']['main']['App']['ArmRemoteKeys'](arg1);
+}
+
 export function CancelMiaoReceive(arg1) {
   return window['go']['main']['App']['CancelMiaoReceive'](arg1);
 }
@@ -26,8 +30,8 @@ export function ConnectChatPeer(arg1, arg2) {
   return window['go']['main']['App']['ConnectChatPeer'](arg1, arg2);
 }
 
-export function ConnectRemote(arg1, arg2) {
-  return window['go']['main']['App']['ConnectRemote'](arg1, arg2);
+export function ConnectRemote(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ConnectRemote'](arg1, arg2, arg3);
 }
 
 export function CreateKey(arg1, arg2, arg3) {
@@ -170,6 +174,10 @@ export function ParseAddr(arg1) {
   return window['go']['main']['App']['ParseAddr'](arg1);
 }
 
+export function ProbeDERP() {
+  return window['go']['main']['App']['ProbeDERP']();
+}
+
 export function RaisePrompt(arg1) {
   return window['go']['main']['App']['RaisePrompt'](arg1);
 }
@@ -266,12 +274,32 @@ export function SendRelayShare(arg1) {
   return window['go']['main']['App']['SendRelayShare'](arg1);
 }
 
+export function SendRemoteFrame(arg1) {
+  return window['go']['main']['App']['SendRemoteFrame'](arg1);
+}
+
 export function SendRemoteInput(arg1) {
   return window['go']['main']['App']['SendRemoteInput'](arg1);
 }
 
+export function SendRemoteKey(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SendRemoteKey'](arg1, arg2, arg3, arg4);
+}
+
+export function SendRemotePing(arg1) {
+  return window['go']['main']['App']['SendRemotePing'](arg1);
+}
+
+export function SendRemoteSAS() {
+  return window['go']['main']['App']['SendRemoteSAS']();
+}
+
 export function SendRemoteSignal(arg1) {
   return window['go']['main']['App']['SendRemoteSignal'](arg1);
+}
+
+export function SetChatRelay(arg1, arg2) {
+  return window['go']['main']['App']['SetChatRelay'](arg1, arg2);
 }
 
 export function SetDERPAuto(arg1) {
@@ -296,6 +324,18 @@ export function SetNetworkSettings(arg1, arg2) {
 
 export function SetReceiveBetaUpdates(arg1) {
   return window['go']['main']['App']['SetReceiveBetaUpdates'](arg1);
+}
+
+export function SetRemoteFPS(arg1) {
+  return window['go']['main']['App']['SetRemoteFPS'](arg1);
+}
+
+export function SetRemotePicture(arg1) {
+  return window['go']['main']['App']['SetRemotePicture'](arg1);
+}
+
+export function SetRemotePointer(arg1) {
+  return window['go']['main']['App']['SetRemotePointer'](arg1);
 }
 
 export function SetRemoteRelay(arg1) {
@@ -394,8 +434,16 @@ export function StartSSHServe(arg1, arg2, arg3) {
   return window['go']['main']['App']['StartSSHServe'](arg1, arg2, arg3);
 }
 
+export function StartScreenGrab() {
+  return window['go']['main']['App']['StartScreenGrab']();
+}
+
 export function StopChatRoom(arg1) {
   return window['go']['main']['App']['StopChatRoom'](arg1);
+}
+
+export function StopScreenGrab() {
+  return window['go']['main']['App']['StopScreenGrab']();
 }
 
 export function StopSession(arg1) {

@@ -88,6 +88,8 @@ type Status struct {
 	OfficialMS int    `json:"officialMs"`
 	ScannedAt  string `json:"scannedAt"`
 	Scanning   bool   `json:"scanning"`
+	// Probing is a speed test of relays already saved. It does not search.
+	Probing bool `json:"probing"`
 	HasKey     bool   `json:"hasKey"`
 	// Engines lists engine ids with at least one saved key.
 	Engines []string `json:"engines"`
@@ -184,6 +186,7 @@ type Manager struct {
 	mu            sync.Mutex
 	c             cache
 	scanning      bool
+	probing       bool
 	lastErr       string
 	engineErrs    map[string]string
 	quotas        map[string]KeySlot
@@ -301,6 +304,7 @@ func (m *Manager) Status() Status {
 		Candidates: append([]Candidate{}, m.c.Candidates...),
 		OfficialMS: m.c.OfficialMS,
 		Scanning:   m.scanning,
+		Probing:    m.probing,
 		HasKey:  cfg.HasKey(),
 		Engines: append([]string{}, cfg.engineNames()...),
 		Keys:    cfg.keySlots(m.quotas),
@@ -571,11 +575,56 @@ func ms(d time.Duration) int {
 
 func sortCandidates(cands []Candidate) {
 	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].LatencyMS != cands[j].LatencyMS {
-			return cands[i].LatencyMS < cands[j].LatencyMS
+		li, lj := cands[i].LatencyMS, cands[j].LatencyMS
+		if (li > 0) != (lj > 0) {
+			return li > 0
+		}
+		if li != lj {
+			return li < lj
 		}
 		return cands[i].RegionID < cands[j].RegionID
 	})
+}
+
+// ProbeSaved retests relays that are already saved. It does not search, so
+// it does not spend API quota. A relay that does not answer stays in the
+// list with no latency.
+func (m *Manager) ProbeSaved(ctx context.Context) (Status, error) {
+	if !m.scanMu.TryLock() {
+		return m.Status(), ErrBusy
+	}
+	defer m.scanMu.Unlock()
+	m.mu.Lock()
+	dm := m.c.Map
+	cands := append([]Candidate(nil), m.c.Candidates...)
+	m.mu.Unlock()
+	if len(cands) == 0 || dm == nil {
+		return m.Status(), nil
+	}
+	m.setProbing(true)
+	defer m.setProbing(false)
+	results := m.probeAll(ctx, dm)
+	for i := range cands {
+		if d, ok := results[cands[i].RegionID]; ok {
+			cands[i].LatencyMS = ms(d)
+			continue
+		}
+		cands[i].LatencyMS = 0
+	}
+	sortCandidates(cands)
+	m.mu.Lock()
+	m.c.Candidates = cands
+	m.mu.Unlock()
+	m.save()
+	m.setProbing(false)
+	return m.Status(), nil
+}
+
+func (m *Manager) setProbing(on bool) {
+	m.mu.Lock()
+	m.probing = on
+	m.mu.Unlock()
+	m.changed()
 }
 
 func (m *Manager) probeAll(ctx context.Context, dm *tailcfg.DERPMap) map[int]time.Duration {

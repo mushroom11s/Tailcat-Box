@@ -6,6 +6,7 @@ package screenwin
 #cgo darwin CFLAGS: -x objective-c
 #cgo darwin LDFLAGS: -framework AppKit -framework WebKit
 #import <AppKit/AppKit.h>
+#import <dispatch/dispatch.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
@@ -79,6 +80,22 @@ static WKWebView *tcCreateWebView(id self, SEL _cmd, WKWebView *opener, WKWebVie
 	return view;
 }
 
+static void tcCloseAll(void) {
+	if (tcPopups == nil) {
+		return;
+	}
+	void (^close)(void) = ^{
+		for (TCScreenPopup *popup in [tcPopups allObjects]) {
+			[popup.window close];
+		}
+	};
+	if ([NSThread isMainThread]) {
+		close();
+	} else {
+		dispatch_async(dispatch_get_main_queue(), close);
+	}
+}
+
 static void tcInstall(void) {
 	Class cls = objc_getClass("WailsContext");
 	if (cls == Nil) {
@@ -101,4 +118,9 @@ import "C"
 // wails.Run creates the window.
 func Install() {
 	C.tcInstall()
+}
+
+// CloseAll closes every window this app opened for remote control or screen share.
+func CloseAll() {
+	C.tcCloseAll()
 }

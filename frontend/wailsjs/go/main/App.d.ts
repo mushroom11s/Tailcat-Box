@@ -12,6 +12,8 @@ export function AddDERPKey(arg1:string,arg2:string):Promise<derpscan.Status>;
 
 export function AllowRemote():Promise<void>;
 
+export function ArmRemoteKeys(arg1:boolean):Promise<void>;
+
 export function CancelMiaoReceive(arg1:string):Promise<void>;
 
 export function CaptureDesk(arg1:number,arg2:number):Promise<string>;
@@ -20,7 +22,7 @@ export function CheckForUpdate():Promise<main.UpdateStatus>;
 
 export function ConnectChatPeer(arg1:string,arg2:string):Promise<void>;
 
-export function ConnectRemote(arg1:string,arg2:string):Promise<remote.View>;
+export function ConnectRemote(arg1:string,arg2:string,arg3:string):Promise<remote.View>;
 
 export function CreateKey(arg1:string,arg2:boolean,arg3:string):Promise<string>;
 
@@ -92,6 +94,8 @@ export function OpenSSHShell(arg1:string,arg2:boolean):Promise<session.Session>;
 
 export function ParseAddr(arg1:string):Promise<string>;
 
+export function ProbeDERP():Promise<derpscan.Status>;
+
 export function RaisePrompt(arg1:string):Promise<void>;
 
 export function RecordChatCall(arg1:string,arg2:string,arg3:string,arg4:boolean,arg5:number):Promise<void>;
@@ -140,9 +144,19 @@ export function SendChatVoice(arg1:string,arg2:string,arg3:number,arg4:string,ar
 
 export function SendRelayShare(arg1:string):Promise<void>;
 
+export function SendRemoteFrame(arg1:string):Promise<void>;
+
 export function SendRemoteInput(arg1:remote.Input):Promise<void>;
 
+export function SendRemoteKey(arg1:string,arg2:boolean,arg3:boolean,arg4:boolean):Promise<void>;
+
+export function SendRemotePing(arg1:string):Promise<void>;
+
+export function SendRemoteSAS():Promise<void>;
+
 export function SendRemoteSignal(arg1:string):Promise<void>;
+
+export function SetChatRelay(arg1:string,arg2:string):Promise<session.Session>;
 
 export function SetDERPAuto(arg1:boolean):Promise<derpscan.Status>;
 
@@ -155,6 +169,12 @@ export function SetMiaoReceiveDest(arg1:string,arg2:string):Promise<void>;
 export function SetNetworkSettings(arg1:string,arg2:string):Promise<void>;
 
 export function SetReceiveBetaUpdates(arg1:boolean):Promise<main.SystemInfo>;
+
+export function SetRemoteFPS(arg1:string):Promise<void>;
+
+export function SetRemotePicture(arg1:string):Promise<void>;
+
+export function SetRemotePointer(arg1:string):Promise<void>;
 
 export function SetRemoteRelay(arg1:string):Promise<remote.View>;
 
@@ -204,7 +224,11 @@ export function StartSSHClient(arg1:string,arg2:string,arg3:string,arg4:string):
 
 export function StartSSHServe(arg1:boolean,arg2:string,arg3:boolean):Promise<session.Session>;
 
+export function StartScreenGrab():Promise<void>;
+
 export function StopChatRoom(arg1:string):Promise<void>;
+
+export function StopScreenGrab():Promise<void>;
 
 export function StopSession(arg1:string):Promise<void>;
 

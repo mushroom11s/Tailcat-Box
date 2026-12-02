@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
-import ChatPage, { type ChatMessage } from "./pages/ChatPage";
+import ChatPage, { takeRepeatedPaste, type ChatMessage } from "./pages/ChatPage";
 import { LocaleProvider } from "./i18n";
 import { translate } from "./i18n/locale";
 
@@ -363,11 +363,11 @@ describe("burn preview and file download affordances", () => {
     expect(bubble.contains(download)).toBe(false);
     expect(download.closest(".chat-outside-actions")).toBeTruthy();
     expect(download.querySelector("svg")).toBeTruthy();
-    expect(screen.getByText("notes.txt · 4")).toBeTruthy();
+    expect(screen.getByText("notes.txt · 4 B")).toBeTruthy();
     expect(bubble.querySelector("img")).toBeNull();
   });
 
-  it("puts an image preview outside the file bubble", async () => {
+  it("shows an image preview inside the file bubble", async () => {
     const user = userEvent.setup();
     const { onSave } = renderChat({
       messages: [
@@ -385,10 +385,11 @@ describe("burn preview and file download affordances", () => {
     });
     const bubble = document.querySelector(".chat-bubble") as HTMLElement;
     const img = screen.getByRole("img", { name: "pic.png" });
-    expect(bubble.contains(img)).toBe(false);
-    expect(img.closest(".chat-file-preview")).toBeTruthy();
-    expect(bubble.textContent).toContain("pic.png · 4");
-    expect(bubble.querySelector("button")).toBeNull();
+    expect(bubble.contains(img)).toBe(true);
+    expect(img.closest(".chat-file-shot")).toBeTruthy();
+    expect(bubble.textContent).not.toContain("pic.png · 4");
+    const download = screen.getByRole("button", { name: "Download" });
+    expect(bubble.contains(download)).toBe(false);
     await user.click(img);
     expect(onSave).toHaveBeenCalledWith("pic-1");
   });
@@ -543,6 +544,42 @@ describe("stick to bottom", () => {
     expect(box.value).toBe("hello");
   });
 
+  it("sends one copy when the same file is pasted again immediately", async () => {
+    const onSendBrowserFile = vi.fn().mockResolvedValue("");
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      renderChat({ onSendBrowserFile });
+      const box = document.getElementById("chat-composer") as HTMLTextAreaElement;
+      const file = new File(["png"], "shot.png", { type: "image/png" });
+      const other = new File(["gif"], "other.gif", { type: "image/gif" });
+      const paste = (item: File) =>
+        fireEvent.paste(box, {
+          clipboardData: {
+            items: [{ kind: "file", getAsFile: () => item }],
+            files: [],
+            getData: () => "",
+          },
+        });
+      paste(file);
+      paste(file);
+      paste(other);
+      await waitFor(() => expect(onSendBrowserFile).toHaveBeenCalledTimes(2));
+      expect(onSendBrowserFile.mock.calls.map((call) => call[0])).toEqual([file, other]);
+      now.mockReturnValue(2_000);
+      paste(file);
+      await waitFor(() => expect(onSendBrowserFile).toHaveBeenCalledTimes(3));
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("counts a repeated paste from the last attempt", () => {
+    const seen = new Map<string, number>();
+    expect(takeRepeatedPaste(seen, "file-a", 0)).toBe(true);
+    expect(takeRepeatedPaste(seen, "file-a", 999)).toBe(false);
+    expect(takeRepeatedPaste(seen, "file-a", 1_999)).toBe(true);
+  });
+
   it("keeps a pasted connection code as text", async () => {
     const onSendBrowserFile = vi.fn();
     const user = userEvent.setup();
@@ -581,5 +618,31 @@ describe("stick to bottom", () => {
 
     expect(screen.getByText("while scrolled up")).toBeTruthy();
     expect(scroll.top).toBe(0);
+  });
+});
+
+describe("chat copy menu", () => {
+  it("copies a message from the right-click menu", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    renderChat();
+    const bubble = screen.getByText("peer hi").closest(".chat-bubble") as HTMLElement;
+    fireEvent.contextMenu(bubble);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith("peer hi");
+  });
+});
+
+describe("chat web addresses", () => {
+  it("opens a recognized address in the browser", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    renderChat({
+      messages: [
+        { id: "url", direction: "in", type: "text", body: "see https://example.com/a now", at: "2026-09-22T00:00:01.000Z" },
+      ],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "https://example.com/a" }));
+    expect(open).toHaveBeenCalledWith("https://example.com/a", "_blank", "noopener,noreferrer");
+    open.mockRestore();
   });
 });

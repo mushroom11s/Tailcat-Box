@@ -1,9 +1,12 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { OnFileDrop, OnFileDropOff } from "../../wailsjs/runtime/runtime";
 import CallStatus from "../components/CallStatus";
 import HelpTip from "../components/HelpTip";
 import QrScanButton from "../components/QrScanButton";
+import RelayCascade from "../components/RelayCascade";
 import QrShareButton from "../components/QrShareButton";
+import ScreenDeskView from "../components/ScreenDeskView";
 import ScreenSharePopout from "../components/ScreenSharePopout";
 import VoiceNote from "../components/VoiceNote";
 import iconUrl from "../assets/icon.png";
@@ -12,18 +15,57 @@ import { useI18n, type MessageKey } from "../i18n";
 import { useClipboardFieldPaste, type PasteFailure } from "../lib/clipboardPaste";
 import { copyQrImage } from "../lib/copyQrImage";
 import { encodeQrDataURL, extractShareableAddress } from "../lib/qr";
-import { highlightParts, matchesQuery } from "../lib/chatSearch";
+import { linkParts } from "../lib/chatLinks";
+import { highlightParts } from "../lib/chatSearch";
 import { localizeChatError, systemText } from "../lib/chatText";
 import { purgeDiscardIds } from "../lib/chatPurge";
 import { createLiveCall, type CallMode, type CallRecord, type CallView, type LiveCall, type LiveDevices } from "../lib/liveCall";
+import { useScreenDesk } from "../lib/screenDesk";
 import { callModeLabel, callRecordMode, callRecordOutcome, callRecordText } from "../lib/callRecord";
 import { audioBytesToBase64, formatRecordElapsed } from "../lib/voiceBubble";
 import { startVoiceCapture, type VoiceCapture } from "../lib/voiceCapture";
 import { readPlayedVoices, rememberPlayedVoice } from "../lib/voicePlayed";
+import { formatBytes } from "../lib/miao";
 import { displayNickname } from "../lib/nickname";
 import { labelPeerAddress, remarkAddress, remarkFor, type RemarkMap } from "../lib/remark";
 import { abbreviateAddress } from "../lib/roomLabel";
-import { hasWailsBindings, selectFiles } from "../lib/wails";
+import { hasWailsBindings, openHttpURL, selectFiles } from "../lib/wails";
+
+async function writeClipboard(text: string): Promise<void> {
+  const value = text.replaceAll("\u00a0", " ");
+  if (!value) {
+    return;
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return;
+    }
+  } catch {
+    // The webview can reject the async clipboard while a menu is open.
+  }
+  const area = document.createElement("textarea");
+  area.value = value;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  document.body.appendChild(area);
+  area.select();
+  document.execCommand("copy");
+  area.remove();
+}
+
+function selectionInside(root: HTMLElement): string {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) {
+    return "";
+  }
+  const node = sel.anchorNode;
+  if (!node || !root.contains(node)) {
+    return "";
+  }
+  return sel.toString();
+}
 
 function clipboardFiles(data: DataTransfer | null): File[] {
   if (!data) {
@@ -45,6 +87,29 @@ function clipboardFiles(data: DataTransfer | null): File[] {
     found.push(...Array.from(data.files));
   }
   return found;
+}
+
+const PASTE_REPEAT_MS = 1000;
+
+function filePasteKey(file: { name: string; size: number }): string {
+  return `file\0${file.name}\0${file.size}`;
+}
+
+function pathPasteKey(path: string): string {
+  return `path\0${path}`;
+}
+
+/** First paste of a file sends. Another paste of that same file inside the
+ * quiet window does not, so one Ctrl+V cannot land twice. */
+export function takeRepeatedPaste(seen: Map<string, number>, key: string, now: number, gap = PASTE_REPEAT_MS): boolean {
+  const previous = seen.get(key);
+  seen.set(key, now);
+  for (const [token, at] of seen) {
+    if (token !== key && now - at >= gap) {
+      seen.delete(token);
+    }
+  }
+  return previous == null || now - previous >= gap;
 }
 
 function clipboardPaths(data: DataTransfer | null): string[] {
@@ -74,6 +139,61 @@ function clipboardPaths(data: DataTransfer | null): string[] {
   return paths;
 }
 
+type HistoryTab = "all" | "file" | "media" | "link" | "voice" | "call" | "date";
+
+const historyTabs: HistoryTab[] = ["all", "file", "media", "link", "voice", "call", "date"];
+
+const historyTabLabel: Record<HistoryTab, MessageKey> = {
+  all: "chatHistoryAll",
+  file: "chatHistoryFiles",
+  media: "chatHistoryMedia",
+  link: "chatHistoryLinks",
+  voice: "chatHistoryVoice",
+  call: "chatHistoryCalls",
+  date: "chatHistoryDate",
+};
+
+function historyKind(msg: ChatMessage, openId?: string): HistoryTab | "" {
+  if (msg.direction === "system") {
+    return "";
+  }
+  if (msg.burn && msg.direction === "in" && openId !== msg.id) {
+    return "";
+  }
+  if (msg.type === "call") {
+    return "call";
+  }
+  if (msg.type === "voice") {
+    return "voice";
+  }
+  if (msg.type === "file") {
+    const mime = msg.mime ?? "";
+    const name = msg.name ?? "";
+    if (mime.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp|heic)$/i.test(name)) {
+      return "media";
+    }
+    return "file";
+  }
+  if (/https?:\/\/\S+/i.test(msg.body ?? "")) {
+    return "link";
+  }
+  return "all";
+}
+
+function groupHistory(items: ChatMessage[]): { day: string; items: ChatMessage[] }[] {
+  const groups: { day: string; items: ChatMessage[] }[] = [];
+  for (const msg of items) {
+    const day = new Date(msg.at).toLocaleDateString();
+    const last = groups[groups.length - 1];
+    if (!last || last.day !== day) {
+      groups.push({ day, items: [msg] });
+    } else {
+      last.items.push(msg);
+    }
+  }
+  return groups;
+}
+
 export type ChatMessage = {
   id: string;
   direction: "in" | "out" | "system";
@@ -100,7 +220,10 @@ export type ChatTransfer = {
   mode: string;
   status?: string;
   name?: string;
+  mime?: string;
+  preview?: string;
   error?: string;
+  dir?: string;
 };
 
 type Props = {
@@ -144,6 +267,10 @@ type Props = {
   remarks?: RemarkMap;
   onRemark?: (address: string, raw: string, commit: boolean) => void;
   onSSH?: (address: string) => void;
+  relay?: string;
+  onRelay?: (token: string) => void;
+  roomName?: string;
+  onRoomName?: (name: string) => void;
 };
 
 const noRemarks: RemarkMap = {};
@@ -318,9 +445,14 @@ export default function ChatPage({
   remarks = noRemarks,
   onRemark,
   onSSH,
+  relay = "",
+  onRelay,
+  roomName = "",
+  onRoomName,
 }: Props) {
   const { t } = useI18n();
-  const [chatQuery, setChatQuery] = useState("");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyTab, setHistoryTab] = useState<HistoryTab>("all");
   const ownLabel = displayNickname(nickname) || t("chatYou");
   const connected = peer.trim().length > 0;
   const detailsPin = useRef<"open" | "closed" | null>(null);
@@ -402,11 +534,14 @@ export default function ChatPage({
   const [multiSelectActive, setMultiSelectActive] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [copyMenu, setCopyMenu] = useState<{ x: number; y: number; text: string } | null>(null);
+  const copyMenuRef = useRef<HTMLDivElement>(null);
   const confirmDialogRef = useRef<HTMLDivElement>(null);
   const [sending, setSending] = useState(false);
   const [pending, setPending] = useState<PendingOut[]>([]);
   const [dissolving, setDissolving] = useState<Set<string>>(() => new Set());
   const sendingRef = useRef(false);
+  const pastedFiles = useRef(new Map<string, number>());
   const dissolvingRef = useRef(new Set<string>());
   const burnTimer = useRef<number | null>(null);
   const captureRef = useRef<VoiceCapture | null>(null);
@@ -441,6 +576,7 @@ export default function ChatPage({
   const forceScrollRef = useRef(true);
   const dragRectEl = useRef<HTMLDivElement>(null);
   const bubbleEls = useRef(new Map<string, HTMLElement>());
+  const justDragged = useRef(false);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -464,8 +600,9 @@ export default function ChatPage({
     muted: false,
   });
   const [screenPopout, setScreenPopout] = useState(false);
+  const deskFrame = useScreenDesk().frame;
   const screenSource = shellView ?? callView;
-  const remoteScreen = screenSource.mode === "screen" && hasVideoTrack(screenSource.remoteStream);
+  const remoteScreen = screenSource.mode === "screen" && (deskFrame != null || hasVideoTrack(screenSource.remoteStream));
   const popoutOpen = shellCall ? shellScreenOpen : screenPopout;
   const showScreenPopout = remoteScreen && !popoutOpen;
   if (!shellCall && !callRef.current) {
@@ -555,15 +692,12 @@ export default function ChatPage({
     if (ev.button !== 0 || isInteractiveTarget(ev.target)) {
       return;
     }
-    // Once multi-select is active, bubble presses are click-toggles — do not start a new drag.
-    if (multiSelectActive && ev.target instanceof Element && ev.target.closest(".chat-bubble")) {
-      return;
-    }
     const log = logRef.current;
     if (!log) {
       return;
     }
     const box = log.getBoundingClientRect();
+    justDragged.current = false;
     dragRef.current = {
       pointerId: ev.pointerId,
       startX: ev.clientX,
@@ -572,6 +706,8 @@ export default function ChatPage({
       originX: box.left,
       originY: box.top,
     };
+    // A drag that starts on a bubble must not paint a text selection across rows.
+    ev.preventDefault();
     log.setPointerCapture?.(ev.pointerId);
   }
 
@@ -587,6 +723,8 @@ export default function ChatPage({
     }
     drag.active = true;
     const log = logRef.current;
+    log?.classList.add("dragging");
+    window.getSelection()?.removeAllRanges();
     const left = Math.min(drag.startX, ev.clientX) - drag.originX + (log?.scrollLeft ?? 0);
     const top = Math.min(drag.startY, ev.clientY) - drag.originY + (log?.scrollTop ?? 0);
     paintDragRect(left, top, Math.abs(dx), Math.abs(dy));
@@ -595,6 +733,7 @@ export default function ChatPage({
   function onLogPointerUp(ev: PointerEvent<HTMLDivElement>): void {
     const drag = dragRef.current;
     dragRef.current = null;
+    logRef.current?.classList.remove("dragging");
     clearDragRect();
     if (!drag || drag.pointerId !== ev.pointerId) {
       return;
@@ -602,6 +741,9 @@ export default function ChatPage({
     if (!drag.active) {
       return;
     }
+    // The click that follows pointerup still sees the previous selection.
+    // Ignore it, or the first box is merged back in.
+    justDragged.current = true;
     const left = Math.min(drag.startX, ev.clientX) - drag.originX;
     const top = Math.min(drag.startY, ev.clientY) - drag.originY;
     const width = Math.abs(ev.clientX - drag.startX);
@@ -616,11 +758,12 @@ export default function ChatPage({
       if (msg.direction === "system") {
         continue;
       }
-      const el = bubbleEls.current.get(msg.id);
-      if (!el) {
+      const row = bubbleEls.current.get(msg.id);
+      const bubble = row?.querySelector(".chat-bubble");
+      if (!(bubble instanceof HTMLElement)) {
         continue;
       }
-      const br = el.getBoundingClientRect();
+      const br = bubble.getBoundingClientRect();
       const rel = {
         left: br.left - drag.originX,
         top: br.top - drag.originY,
@@ -630,9 +773,6 @@ export default function ChatPage({
       if (rectsIntersect(local, rel)) {
         hit.add(msg.id);
       }
-    }
-    if (hit.size === 0) {
-      return;
     }
     applySelection(hit);
   }
@@ -768,6 +908,12 @@ export default function ChatPage({
       }
     };
     log.addEventListener("scroll", onScroll, { passive: true });
+    const onSelectStart = (event: Event) => {
+      if (dragRef.current) {
+        event.preventDefault();
+      }
+    };
+    log.addEventListener("selectstart", onSelectStart);
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
@@ -782,6 +928,7 @@ export default function ChatPage({
     }
     return () => {
       log.removeEventListener("scroll", onScroll);
+      log.removeEventListener("selectstart", onSelectStart);
       ro?.disconnect();
     };
   }, []);
@@ -815,6 +962,52 @@ export default function ChatPage({
     // Restart only when a different burned item is opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [countdownID, onDiscard]);
+
+  const [outLeft, setOutLeft] = useState<Record<string, number>>({});
+  const outBurnStarted = useRef(new Set<string>());
+  const outBurnTimers = useRef<number[]>([]);
+  useEffect(() => {
+    const timers = outBurnTimers.current;
+    return () => {
+      for (const handle of timers) {
+        window.clearTimeout(handle);
+      }
+      timers.length = 0;
+    };
+  }, []);
+  useEffect(() => {
+    for (const msg of messages) {
+      if (!msg.burn || msg.direction !== "out" || outBurnStarted.current.has(msg.id) || dissolvingRef.current.has(msg.id)) {
+        continue;
+      }
+      outBurnStarted.current.add(msg.id);
+      const total = BURN_SECONDS;
+      setOutLeft((prev) => ({ ...prev, [msg.id]: total }));
+      for (let step = 1; step <= total; step += 1) {
+        const handle = window.setTimeout(() => {
+          if (dissolvingRef.current.has(msg.id) && step !== total) {
+            return;
+          }
+          if (step === total) {
+            setOutLeft((prev) => {
+              if (!(msg.id in prev)) {
+                return prev;
+              }
+              const next = { ...prev };
+              delete next[msg.id];
+              return next;
+            });
+            void finishBurn(msg.id);
+            return;
+          }
+          setOutLeft((prev) => (msg.id in prev ? { ...prev, [msg.id]: total - step } : prev));
+        }, step * 1000);
+        outBurnTimers.current.push(handle);
+      }
+    }
+    // Each outgoing burn keeps its own clock. A later render must not restart it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages]);
 
   useEffect(() => {
     if (!viewer) {
@@ -1158,12 +1351,18 @@ export default function ChatPage({
       return;
     }
     event.preventDefault();
+    const now = Date.now();
+    const freshFiles = files.filter((file) => takeRepeatedPaste(pastedFiles.current, filePasteKey(file), now));
+    const freshPaths = paths.filter((path) => takeRepeatedPaste(pastedFiles.current, pathPasteKey(path), now));
+    if (freshFiles.length === 0 && freshPaths.length === 0) {
+      return;
+    }
     void (async () => {
       try {
-        for (const file of files) {
+        for (const file of freshFiles) {
           await sendBrowserFile(file);
         }
-        for (const path of paths) {
+        for (const path of freshPaths) {
           await sendPath(path);
         }
       } catch (err) {
@@ -1233,6 +1432,47 @@ export default function ChatPage({
     }
   }
 
+  useEffect(() => {
+    if (!copyMenu) {
+      return;
+    }
+    const close = (event: Event) => {
+      if (event.target instanceof Node && copyMenuRef.current?.contains(event.target)) {
+        return;
+      }
+      setCopyMenu(null);
+    };
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setCopyMenu(null);
+      }
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [copyMenu]);
+
+  function openCopyMenu(event: ReactMouseEvent<HTMLElement>, text: string): void {
+    const picked = selectionInside(event.currentTarget);
+    const value = (picked || text).trim();
+    if (!value) {
+      return;
+    }
+    event.preventDefault();
+    const width = 128;
+    const height = 44;
+    setCopyMenu({
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - width)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - height)),
+      text: value,
+    });
+  }
+
   function toggleSelected(id: string): void {
     const next = new Set(selectedIds);
     if (next.has(id)) {
@@ -1247,7 +1487,7 @@ export default function ChatPage({
   const pendingVisible = pending.filter((item) => !pendingLanded(item, messages));
   const pendingIds = new Set(pendingVisible.map((item) => item.msg.id));
   const transcript = [...messages, ...pendingVisible.map((item) => item.msg)];
-  const query = chatQuery.trim();
+  const query = "";
   function searchableText(msg: ChatMessage): string {
     if (msg.direction === "system") {
       return systemText(msg.code, msg.body ?? "", t);
@@ -1261,8 +1501,32 @@ export default function ChatPage({
     }
     return [msg.body, msg.name].filter((part) => Boolean(part && part.trim())).join("\n");
   }
-  const shown = query ? transcript.filter((msg) => matchesQuery(searchableText(msg), query)) : transcript;
-  const lastShownId = shown.length > 0 ? shown[shown.length - 1].id : "";
+  function copyTextFor(msg: ChatMessage): string {
+    if (msg.direction === "system") {
+      return systemText(msg.code, msg.body ?? "", t);
+    }
+    const sealed = Boolean(msg.burn && msg.direction === "in" && openMessage?.id !== msg.id);
+    if (sealed || msg.type === "voice") {
+      return "";
+    }
+    if (msg.type === "call") {
+      return [callModeLabel(callRecordMode(msg), t), callRecordText(msg, t)].filter(Boolean).join(" ");
+    }
+    if (msg.type === "file") {
+      return msg.name ?? "";
+    }
+    return msg.body ?? "";
+  }
+  const historyItems = transcript
+    .filter((msg) => {
+      const kind = historyKind(msg, openMessage?.id);
+      if (!kind) {
+        return false;
+      }
+      return historyTab === "all" || historyTab === "date" || kind === historyTab;
+    })
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const lastShownId = transcript.length > 0 ? transcript[transcript.length - 1].id : "";
 
   useLayoutEffect(() => {
     if (!forceScrollRef.current && !stickBottomRef.current) {
@@ -1289,7 +1553,7 @@ export default function ChatPage({
         window.cancelAnimationFrame(inner);
       }
     };
-  }, [address, lastShownId, shown.length]);
+  }, [address, lastShownId, transcript.length]);
 
   // Opening a room with more unread than fits: start at the divider, not the bottom.
   const dividerRef = useRef<HTMLDivElement>(null);
@@ -1362,24 +1626,30 @@ export default function ChatPage({
     return <div className="chat-outside-actions">{actions}</div>;
   }
 
-  function outsideFilePreview(msg: ChatMessage): ReactNode {
-    const inboundBurn = Boolean(msg.burn && msg.direction === "in");
-    const image = (msg.mime ?? "").startsWith("image/") && Boolean(msg.preview);
-    if (msg.type !== "file" || !image || inboundBurn) {
-      return null;
-    }
-    const label = msg.name || t("chatPreview");
+  function openHistory(): void {
+    setHistoryTab("all");
+    setHistoryOpen(true);
+  }
+
+  function historyRow(msg: ChatMessage) {
+    const text = searchableText(msg).replace(/\s+/g, " ").trim();
+    const who = msg.direction === "out" ? t("chatYou") : msg.direction === "in" ? t("chatPeerName") : "";
+    const when = stamp(msg.at);
     return (
       <button
+        key={msg.id}
         type="button"
-        className="chat-file-preview"
-        aria-label={label}
-        title={label}
+        className="chat-history-hit"
+        data-msgid={msg.id}
         onClick={() => {
-          void onSave?.(msg.id);
+          setHistoryOpen(false);
+          window.requestAnimationFrame(() => {
+            document.querySelector(`[data-msgid="${CSS.escape(msg.id)}"]`)?.scrollIntoView({ block: "center" });
+          });
         }}
       >
-        <img alt={msg.name || ""} src={msg.preview} />
+        <small>{[who, when].filter(Boolean).join(" · ")}</small>
+        <span>{text}</span>
       </button>
     );
   }
@@ -1541,21 +1811,33 @@ export default function ChatPage({
             }}
           />
         </div>
+        <div className="chat-peer-bar chat-remark-bar">
+          <label htmlFor="chat-room-name">{t("chatRoomName")}</label>
+          <input
+            id="chat-room-name"
+            value={roomName}
+            disabled={!address.trim()}
+            placeholder={t("chatRoomNamePlaceholder")}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(e) => onRoomName?.(e.target.value)}
+          />
+        </div>
+        <div className="chat-peer-bar chat-remark-bar">
+          <div className="label-with-help">
+            <label id="chat-relay-label">{t("remoteRelay")}</label>
+            <HelpTip>{t("remoteRelayHelp")}</HelpTip>
+          </div>
+          <div className="chat-room-relay">
+            <RelayCascade id="chat-relay" value={relay} onChange={(value) => onRelay?.(value)} />
+          </div>
+        </div>
         </>
         ) : null}
         {inline ? <p className="err" role="alert">{inline}</p> : null}
       </div>
       <div className="chat-stage">
       <div className="chat-transcript-column">
-      <label className="chat-search">
-        <input
-          type="search"
-          value={chatQuery}
-          placeholder={t("chatSearchPlaceholder")}
-          aria-label={t("chatSearch")}
-          onChange={(ev) => setChatQuery(ev.target.value)}
-        />
-      </label>
       {selectedIds.size >= 1 ? (
         <div
           className="chat-select-bar"
@@ -1585,8 +1867,7 @@ export default function ChatPage({
       >
         <div ref={dragRectEl} className="chat-drag-rect" hidden />
         {transcript.length === 0 ? <p className="lede">{t("chatEmptyLede")}</p> : null}
-        {transcript.length > 0 && shown.length === 0 ? <p className="lede">{t("chatSearchEmpty")}</p> : null}
-        {shown.map((msg) => (
+        {transcript.map((msg) => (
           <Fragment key={msg.id}>
           {msg.id === newMarkerId && msg.direction === "in" ? (
             <div ref={dividerRef} className="chat-new-divider" role="separator" aria-label={t("chatNewMessages")}>
@@ -1594,12 +1875,23 @@ export default function ChatPage({
             </div>
           ) : null}
           {msg.direction === "system" ? (
-            <p key={msg.id} className="chat-system">
+            <p
+              key={msg.id}
+              className="chat-system"
+              onContextMenu={(event) => openCopyMenu(event, systemText(msg.code, msg.body ?? "", t))}
+            >
               {systemText(msg.code, msg.body ?? "", t)}
             </p>
           ) : (
             <div
               key={msg.id}
+              ref={(el) => {
+                if (el) {
+                  bubbleEls.current.set(msg.id, el);
+                } else {
+                  bubbleEls.current.delete(msg.id);
+                }
+              }}
               className={`chat-msg ${msg.direction}${multiSelectActive ? " selecting" : ""}${dissolving.has(msg.id) ? " dissolving" : ""}`}
             >
             {multiSelectActive ? (
@@ -1618,16 +1910,18 @@ export default function ChatPage({
             <div className="chat-bubble-wrap">
             <div className="chat-bubble-main">
             <article
-              ref={(el) => {
-                if (el) {
-                  bubbleEls.current.set(msg.id, el);
-                } else {
-                  bubbleEls.current.delete(msg.id);
-                }
-              }}
               data-msgid={msg.id}
-              className={`glass chat-bubble ${msg.direction}${selectedIds.has(msg.id) ? " selected" : ""}${msg.burn && msg.direction === "in" && openMessage?.id !== msg.id ? " burn-sealed" : ""}`}
+              className={`glass chat-bubble ${msg.direction}${selectedIds.has(msg.id) ? " selected" : ""}${msg.burn && msg.direction === "in" && openMessage?.id !== msg.id ? " burn-sealed" : ""}${fileShot(msg, openMessage?.id === msg.id) ? " has-shot" : ""}`}
+              onContextMenu={(event) => {
+                const link = event.target instanceof Element ? event.target.closest(".chat-link") : null;
+                openCopyMenu(event, link?.textContent || copyTextFor(msg));
+              }}
               onClick={(ev) => {
+                if (justDragged.current) {
+                  justDragged.current = false;
+                  ev.preventDefault();
+                  return;
+                }
                 if (!multiSelectActive) {
                   return;
                 }
@@ -1651,6 +1945,7 @@ export default function ChatPage({
                 onRedial={
                   !multiSelectActive && connected && view.phase === "idle" ? (mode) => void placeCall(mode) : undefined
                 }
+                onOpenFile={() => void onSave?.(msg.id)}
               />
               <header>
                 <span className="chat-who">
@@ -1666,33 +1961,81 @@ export default function ChatPage({
                 </div>
               ) : null}
             </article>
-            {openMessage?.id === msg.id ? (
+            {msg.direction === "out" && outLeft[msg.id] != null ? (
+              <BurnCountdown left={outLeft[msg.id]} />
+            ) : openMessage?.id === msg.id ? (
               <BurnCountdown left={viewer?.id === msg.id ? viewer.left : null} />
             ) : null}
             </div>
             {msg.type === "voice" && msg.direction === "in" && !playedVoices.has(msg.id) ? (
               <span className="chat-voice-unread" role="img" aria-label={t("chatVoiceUnplayed")} />
             ) : null}
-            {outsideFilePreview(msg)}
             {sideActions(msg)}
             </div>
             </div>
           )}
           </Fragment>
         ))}
-        {transfers.map((tr) => (
-          <p key={tr.id} className="chat-transfer">
-            {tr.mode === "full" ? t("chatFullTransfer") : `${tr.offset} / ${tr.size}`}
-            {tr.status === "error" ? (
-              <>
-                <span> {tr.error === "File failed verification." ? t("chatFileVerify") : t("chatUnreachable")}</span>
-                <button className="btn" type="button" onClick={() => onResend?.(tr.id)}>
-                  {t("chatResend")}
-                </button>
-              </>
-            ) : null}
-          </p>
-        ))}
+        {transfers
+          .filter((tr) => tr.status !== "done")
+          .map((tr) => {
+            const ratio = tr.size > 0 ? Math.min(1, Math.max(0, tr.offset / tr.size)) : 0;
+            const failed = tr.status === "error";
+            const incoming = tr.dir === "in";
+            // The sender already has the file, so the ring starts when bytes move.
+            // The receiver is still waiting on meta, and needs the same spinner.
+            const waiting = !failed && (ratio <= 0 || (incoming && tr.status === "meta"));
+            const progressing = failed || tr.status !== "meta" || incoming;
+            const reason = failed
+              ? tr.error === "File failed verification."
+                ? t("chatFileVerify")
+                : t("chatUnreachable")
+              : "";
+            const fileBody = (
+              <article className={`glass chat-bubble ${tr.dir === "in" ? "in" : "out"}${tr.preview ? " has-shot" : ""}`}>
+                <div className="chat-file">
+                  {tr.preview ? (
+                    <span className="chat-file-shot">
+                      <img alt={tr.name || ""} src={tr.preview} />
+                    </span>
+                  ) : (
+                    <p className="chat-file-meta">{tr.name || t("chatAttach")}</p>
+                  )}
+                  {reason ? <p className="chat-file-error">{reason}</p> : null}
+                </div>
+              </article>
+            );
+            return (
+              <div key={tr.id} className={`chat-msg ${tr.dir === "in" ? "in" : "out"}`}>
+                {tr.dir === "in" ? <img className="chat-avatar" src={iconUrl} alt="" /> : null}
+                <div className="chat-bubble-wrap">
+                  {progressing ? (
+                    <div
+                      className={`chat-file-ring${waiting ? " is-waiting" : ""}${failed ? " is-error" : ""}`}
+                      style={{ "--file-progress": `${Math.round(ratio * 100)}%` } as CSSProperties}
+                    >
+                      {fileBody}
+                    </div>
+                  ) : (
+                    fileBody
+                  )}
+                  {failed ? (
+                    <div className="chat-outside-actions">
+                      <button
+                        className="chat-outside-action"
+                        type="button"
+                        aria-label={t("chatResend")}
+                        title={t("chatResend")}
+                        onClick={() => onResend?.(tr.id)}
+                      >
+                        <RetryIcon />
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
       </div>
       </div>
       </div>
@@ -1724,6 +2067,11 @@ export default function ChatPage({
           onKeyDown={onComposerKey}
           onKeyUp={onComposerKeyUp}
           onPaste={onComposerPaste}
+          onContextMenu={(event) => {
+            const el = event.currentTarget;
+            const selected = el.selectionStart !== el.selectionEnd ? el.value.slice(el.selectionStart, el.selectionEnd) : "";
+            openCopyMenu(event, selected || el.value);
+          }}
         />
         <div className="row composer-actions">
           <IconButton label={t("chatAttach")} onClick={() => void attach()}>
@@ -1739,6 +2087,9 @@ export default function ChatPage({
             onPointerCancel={() => requestStop()}
           >
             <MicIcon />
+          </IconButton>
+          <IconButton label={t("chatHistory")} onClick={() => openHistory()}>
+            <HistoryIcon />
           </IconButton>
           <label className="burn-switch" htmlFor="chat-burn">
             <FlameIcon />
@@ -1793,13 +2144,70 @@ export default function ChatPage({
           setScreenPopout(true);
         }}
       />
-      {!shellCall && screenPopout && view.remoteStream ? (
+      {!shellCall && screenPopout && (view.remoteStream || deskFrame) ? (
         <ScreenSharePopout
           stream={view.remoteStream}
           onClose={() => setScreenPopout(false)}
         />
       ) : null}
       </div>
+      {historyOpen ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => setHistoryOpen(false)}
+        >
+          <div
+            className="glass modal chat-history"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("chatHistory")}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setHistoryOpen(false);
+              }
+            }}
+          >
+            <div className="chat-history-head">
+              <h3>{t("chatHistory")}</h3>
+              <button
+                className="chat-history-btn"
+                type="button"
+                aria-label={t("chatSelectClose")}
+                onClick={() => setHistoryOpen(false)}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+            <div className="chat-history-tabs" role="tablist">
+              {historyTabs.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={historyTab === tab}
+                  className={historyTab === tab ? "on" : ""}
+                  onClick={() => setHistoryTab(tab)}
+                >
+                  {t(historyTabLabel[tab])}
+                </button>
+              ))}
+            </div>
+            <div className="chat-history-list">
+              {historyItems.length === 0 ? <p className="lede">{t("chatHistoryEmpty")}</p> : null}
+              {historyTab === "date"
+                ? groupHistory(historyItems).map((group) => (
+                    <section key={group.day} className="chat-history-day">
+                      <h4>{group.day}</h4>
+                      {group.items.map((msg) => historyRow(msg))}
+                    </section>
+                  ))
+                : historyItems.map((msg) => historyRow(msg))}
+            </div>
+          </div>
+        </div>
+      ) : null}
       {confirmOpen ? (
         <div className="modal-backdrop" role="presentation" onClick={() => setConfirmOpen(false)}>
           <div
@@ -1825,6 +2233,28 @@ export default function ChatPage({
           </div>
         </div>
       ) : null}
+      {copyMenu
+        ? createPortal(
+            <div
+              ref={copyMenuRef}
+              className="glass chat-copy-menu"
+              role="menu"
+              style={{ left: copyMenu.x, top: copyMenu.y }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  void writeClipboard(copyMenu.text);
+                  setCopyMenu(null);
+                }}
+              >
+                {t("copy")}
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
     </section>
   );
 }
@@ -1863,6 +2293,7 @@ function CallPanel({
   onScreenPopout: () => void;
 }) {
   const { t } = useI18n();
+  const desk = useScreenDesk();
   const live = view.phase === "building" || view.phase === "live";
   const status = (
     <CallStatus
@@ -1875,9 +2306,10 @@ function CallPanel({
     />
   );
   // Screen share: the status sits as a bar at the bottom of the shared-screen preview.
+  const deskOn = live && view.mode === "screen" && desk.frame != null;
   const screenOn =
     live && view.mode === "screen"
-      ? hasVideoTrack(view.remoteStream)
+      ? deskOn || hasVideoTrack(view.remoteStream)
         ? "remote"
         : hasVideoTrack(view.localStream)
           ? "local"
@@ -1911,7 +2343,8 @@ function CallPanel({
                 label={t("chatRemoteMedia")}
                 stream={view.remoteStream}
                 muted={remoteMuted}
-                onExpand={showScreenPopout ? onScreenPopout : undefined}
+                desk={deskOn}
+                onExpand={showScreenPopout || deskOn ? onScreenPopout : undefined}
                 overlay={screenOn === "remote" ? status : null}
               />
             </>
@@ -1941,12 +2374,14 @@ function MediaPreview({
   muted,
   onExpand,
   overlay = null,
+  desk = false,
 }: {
   label: string;
   stream: MediaStream | null;
   muted?: boolean;
   onExpand?: () => void;
   overlay?: ReactNode;
+  desk?: boolean;
 }) {
   const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -1966,9 +2401,9 @@ function MediaPreview({
   return (
     // The label stays for screen readers only; the panel shows no "Local preview" / "Remote media" captions.
     <div className="media-slot" role="group" aria-label={label}>
-      {showVideo ? (
+      {showVideo || desk ? (
         <div className="media-frame">
-          <video ref={videoRef as RefObject<HTMLVideoElement>} autoPlay muted={muted} playsInline />
+          {desk ? <ScreenDeskView /> : <video ref={videoRef as RefObject<HTMLVideoElement>} autoPlay muted={muted} playsInline />}
           {onExpand ? (
             <button
               className="media-expand"
@@ -1986,6 +2421,49 @@ function MediaPreview({
         <audio ref={audioRef as RefObject<HTMLAudioElement>} autoPlay muted={muted} />
       )}
     </div>
+  );
+}
+
+function fileShot(msg: ChatMessage, open: boolean): boolean {
+  const image = (msg.mime ?? "").startsWith("image/") && Boolean(msg.preview);
+  if (msg.type !== "file" || !image) {
+    return false;
+  }
+  return !(msg.burn && msg.direction === "in" && !open);
+}
+
+function FileShot({ msg, onOpen }: { msg: ChatMessage; onOpen?: () => void }) {
+  const { t } = useI18n();
+  const label = msg.name || t("chatPreview");
+  return (
+    <button type="button" className="chat-file-shot" aria-label={label} title={label} onClick={() => onOpen?.()}>
+      <img alt={msg.name || ""} src={msg.preview} />
+    </button>
+  );
+}
+
+function MessageText({ text, query }: { text: string; query: string }) {
+  const parts = linkParts(text);
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.href ? (
+          <button
+            key={`${index}:${part.text}`}
+            type="button"
+            className="chat-link"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              openHttpURL(part.href ?? "");
+            }}
+          >
+            <HighlightText text={part.text} query={query} />
+          </button>
+        ) : (
+          <HighlightText key={`${index}:${part.text}`} text={part.text} query={query} />
+        ),
+      )}
+    </>
   );
 }
 
@@ -2020,6 +2498,7 @@ function BubbleBody({
   canPlayMime,
   decodeVoice,
   onRedial,
+  onOpenFile,
 }: {
   msg: ChatMessage;
   caps: string[];
@@ -2031,6 +2510,7 @@ function BubbleBody({
   canPlayMime?: (mime: string) => boolean;
   decodeVoice?: (mime: string, audio: string) => Promise<string | null>;
   onRedial?: (mode: CallMode) => void;
+  onOpenFile?: () => void;
 }) {
   const { t } = useI18n();
   if (msg.type === "call") {
@@ -2070,7 +2550,7 @@ function BubbleBody({
     return (
       <>
         <p>
-          <HighlightText text={msg.body ?? ""} query={query} />
+          <MessageText text={msg.body ?? ""} query={query} />
         </p>
         {msg.burn && msg.direction === "out" ? <BurnBadge caps={caps} /> : null}
       </>
@@ -2081,23 +2561,32 @@ function BubbleBody({
       <div className="chat-viewer">
         {msg.type === "text" ? (
           <p>
-            <HighlightText text={msg.body ?? ""} query={query} />
+            <MessageText text={msg.body ?? ""} query={query} />
           </p>
         ) : null}
-        {msg.type === "file" && image && msg.preview ? <img alt={msg.name || ""} src={msg.preview} /> : null}
-        {msg.type === "file" ? (
+        {msg.type === "file" && image && msg.preview ? (
+          <FileShot msg={msg} onOpen={onOpenFile} />
+        ) : msg.type === "file" ? (
           <p className="chat-file-meta">
-            <HighlightText text={msg.name ?? ""} query={query} /> · {msg.size ?? 0}
+            <HighlightText text={msg.name ?? ""} query={query} /> · {formatBytes(msg.size ?? 0)}
           </p>
         ) : null}
       </div>
     );
   }
   if (msg.type === "file") {
+    if (image && msg.preview) {
+      return (
+        <>
+          <FileShot msg={msg} onOpen={onOpenFile} />
+          {msg.burn && msg.direction === "out" ? <BurnBadge caps={caps} /> : null}
+        </>
+      );
+    }
     return (
       <div className="chat-file">
         <p className="chat-file-meta">
-          <HighlightText text={msg.name ?? ""} query={query} /> · {msg.size ?? 0}
+          <HighlightText text={msg.name ?? ""} query={query} /> · {formatBytes(msg.size ?? 0)}
         </p>
         {msg.burn && msg.direction === "out" ? <BurnBadge caps={caps} /> : null}
       </div>
@@ -2205,6 +2694,22 @@ function ChevronIcon({ up = false }: { up?: boolean }) {
   return <StrokeIcon d={up ? "M6 14l6-6 6 6" : "M6 10l6 6 6-6"} />;
 }
 
+function HistoryIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M6 6.5A2.5 2.5 0 0 1 8.5 4h7A2.5 2.5 0 0 1 18 6.5v6A2.5 2.5 0 0 1 15.5 15H11l-2.6 2.2c-.5.4-1.4 0-1.4-.7V15H8.5A2.5 2.5 0 0 1 6 12.5z"
+      />
+      <path fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" d="M9 8.5h6M9 11.5h4" />
+    </svg>
+  );
+}
+
 function FlameIcon({ filled = false }: { filled?: boolean }) {
   if (filled) {
     return (
@@ -2243,6 +2748,10 @@ function EyeIcon() {
 
 function DownloadIcon() {
   return <StrokeIcon d="M12 4v11M8 11l4 4 4-4M5 20h14" />;
+}
+
+function RetryIcon() {
+  return <StrokeIcon d="M20 12a8 8 0 1 1-2.2-5.5M20 4v5h-5" />;
 }
 
 function CheckIcon() {

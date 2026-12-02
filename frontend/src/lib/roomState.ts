@@ -13,6 +13,7 @@ export type RoomSlice = {
   peerDraft: string;
   composer: string;
   burn: boolean;
+  relay: string;
 };
 
 export function emptyRoom(id: string, peerDraft = ""): RoomSlice {
@@ -28,6 +29,7 @@ export function emptyRoom(id: string, peerDraft = ""): RoomSlice {
     peerDraft,
     composer: "",
     burn: false,
+    relay: "",
   };
 }
 

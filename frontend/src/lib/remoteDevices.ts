@@ -6,6 +6,7 @@ export type RemoteDevice = {
   name: string;
   os: string;
   at: number;
+  code?: string;
 };
 
 export type RemoteHistoryItem = {
@@ -14,6 +15,7 @@ export type RemoteHistoryItem = {
   os: string;
   at: number;
   dir: "in" | "out";
+  code?: string;
 };
 
 export type DeviceBook = "visitors" | "controlled" | "mine";
@@ -36,11 +38,75 @@ export const DEVICE_KEYS: Record<DeviceBook, string> = {
 
 const LEGACY_RECENT_KEY = "tailcat-remote-recent";
 
-export function rememberDevice(list: RemoteDevice[], address: string, at = Date.now(), os = ""): RemoteDevice[] {
+export function connectionCode(raw: string): string {
+  const match = raw.match(/rc1\.[A-Za-z0-9_-]+/);
+  return match?.[0] ?? "";
+}
+
+export function rememberDevice(list: RemoteDevice[], address: string, at = Date.now(), os = "", code = ""): RemoteDevice[] {
   const clean = address.trim();
   const prev = list.find((item) => item.address === clean);
   const nextOS = os.trim() || prev?.os || "";
-  return [{ address: clean, name: prev?.name ?? "", os: nextOS, at }, ...list.filter((item) => item.address !== clean)].slice(0, DEVICE_LIMIT);
+  const nextCode = connectionCode(code) || prev?.code || "";
+  return [{ address: clean, name: prev?.name ?? "", os: nextOS, at, code: nextCode }, ...list.filter((item) => item.address !== clean)].slice(0, DEVICE_LIMIT);
+}
+
+/** Dial the saved connection code when the click only has the bare address. */
+export function dialTarget(lists: { address: string; code?: string; at?: number }[], target: string): string {
+  const clean = target.trim();
+  if (connectionCode(clean)) {
+    return connectionCode(clean);
+  }
+  let best = "";
+  let bestAt = -1;
+  for (const item of lists) {
+    const at = typeof item.at === "number" ? item.at : 0;
+    if (item.address === clean && item.code && at >= bestAt) {
+      best = item.code;
+      bestAt = at;
+    }
+  }
+  return best || clean;
+}
+
+/** Prefer the code from this visit, then the newest saved code, over a bare address. */
+export function resolveDial(
+  target: string,
+  lists: { address: string; code?: string; at?: number }[],
+  remembered: Record<string, string>,
+): string {
+  const clean = target.trim();
+  const direct = connectionCode(clean);
+  if (direct) {
+    return direct;
+  }
+  const saved = connectionCode(remembered[clean] || "");
+  if (saved) {
+    return saved;
+  }
+  return dialTarget(lists, clean);
+}
+
+/**
+ * Trust skips the allow prompt when that computer connects here.
+ * A computer this one has only controlled cannot dial back, so trust does nothing.
+ * A computer that has connected here still can, even if it was also controlled.
+ */
+export function deviceCanBeTrusted(
+  address: string,
+  visitors: { address: string }[],
+  controlled: { address: string }[],
+  history: { address: string; dir: "in" | "out" }[],
+): boolean {
+  const clean = address.trim();
+  const cameHere =
+    visitors.some((item) => item.address === clean) || history.some((item) => item.address === clean && item.dir === "in");
+  if (cameHere) {
+    return true;
+  }
+  const controlledThere =
+    controlled.some((item) => item.address === clean) || history.some((item) => item.address === clean && item.dir === "out");
+  return !controlledThere;
 }
 
 export function forgetDevice(list: RemoteDevice[], address: string): RemoteDevice[] {
@@ -69,7 +135,8 @@ function parseDevices(raw: string | null): RemoteDevice[] {
       }
       const name = sanitizeNickname(typeof row.name === "string" ? row.name : "").trim();
       const os = typeof row.os === "string" ? row.os.trim() : "";
-      return [{ address, name, os, at: typeof row.at === "number" ? row.at : 0 }];
+      const code = connectionCode(typeof row.code === "string" ? row.code : "");
+      return [{ address, name, os, at: typeof row.at === "number" ? row.at : 0, code }];
     });
   } catch {
     return [];
@@ -101,10 +168,13 @@ export function writeHistory(list: RemoteHistoryItem[]): void {
 export function pushHistory(list: RemoteHistoryItem[], item: RemoteHistoryItem): RemoteHistoryItem[] {
   const top = list[0];
   if (top && top.address === item.address && top.dir === item.dir && item.at - top.at < 15000) {
-    if (item.os && item.os !== top.os) {
-      return [{ ...top, os: item.os, name: item.name || top.name }, ...list.slice(1)];
+    const code = item.code || top.code || "";
+    const os = item.os || top.os;
+    const name = item.name || top.name;
+    if (code === (top.code || "") && os === top.os && name === top.name) {
+      return list;
     }
-    return list;
+    return [{ ...top, os, name, code }, ...list.slice(1)];
   }
   return [item, ...list].slice(0, HISTORY_LIMIT);
 }
@@ -126,7 +196,8 @@ function parseHistory(raw: string | null): RemoteHistoryItem[] {
       }
       const name = sanitizeNickname(typeof row.name === "string" ? row.name : "").trim();
       const os = typeof row.os === "string" ? row.os.trim() : "";
-      return [{ address, name, os, at: typeof row.at === "number" ? row.at : 0, dir: row.dir }];
+      const code = connectionCode(typeof row.code === "string" ? row.code : "");
+      return [{ address, name, os, at: typeof row.at === "number" ? row.at : 0, dir: row.dir, code }];
     });
   } catch {
     return [];

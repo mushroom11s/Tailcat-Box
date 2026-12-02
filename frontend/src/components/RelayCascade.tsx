@@ -258,12 +258,10 @@ function ScanOption({ item, selected, onPick }: { item: DerpCandidate; selected:
   return (
     <button type="button" role="option" aria-selected={selected} className={`relay-cascade-item${selected ? " is-selected" : ""}`} onClick={onPick}>
       <span className="relay-cascade-name">{relayLabel(item)}</span>
-      {item.latencyMs > 0 ? (
-        <span className="relay-cascade-ms">
-          <span className={dot} aria-hidden="true" />
-          {t("derpLatency").replace("{ms}", String(item.latencyMs))}
-        </span>
-      ) : null}
+      <span className="relay-cascade-ms">
+        <span className={item.latencyMs > 0 ? dot : "status-dot bad"} aria-hidden="true" />
+        {item.latencyMs > 0 ? t("derpLatency").replace("{ms}", String(item.latencyMs)) : t("derpDown")}
+      </span>
     </button>
   );
 }

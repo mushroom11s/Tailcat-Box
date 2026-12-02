@@ -112,6 +112,7 @@ export namespace derpscan {
 	    officialMs: number;
 	    scannedAt: string;
 	    scanning: boolean;
+	    probing: boolean;
 	    hasKey: boolean;
 	    engines: string[];
 	    keys: KeySlot[];
@@ -132,6 +133,7 @@ export namespace derpscan {
 	        this.officialMs = source["officialMs"];
 	        this.scannedAt = source["scannedAt"];
 	        this.scanning = source["scanning"];
+	        this.probing = source["probing"];
 	        this.hasKey = source["hasKey"];
 	        this.engines = source["engines"];
 	        this.keys = this.convertValues(source["keys"], KeySlot);

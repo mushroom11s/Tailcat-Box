@@ -60,6 +60,7 @@ describe("relay scan panel", () => {
     expect(screen.queryByPlaceholderText("粘贴新的 API Key")).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "展开就近中继设置" }));
+    expect(await screen.findByRole("button", { name: "测速" })).toBeTruthy();
     expect(await screen.findByText("••••ee12")).toBeTruthy();
     expect(localStorage.getItem("tailcat-derp-scan-open")).toBe("1");
     expect(document.querySelector(".derp-latency .status-dot:not(.bad)")).toBeTruthy();

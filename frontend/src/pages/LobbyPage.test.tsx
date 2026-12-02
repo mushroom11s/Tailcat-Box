@@ -104,6 +104,9 @@ describe("lobby peer paste", () => {
     const user = userEvent.setup();
     render(<PeerField locale="zh-CN" onConnect={onConnect} />);
     const peer = screen.getByLabelText("对方地址（选填）") as HTMLInputElement;
+    const top = document.querySelector(".chat-lobby-top");
+    expect(top?.contains(screen.getByRole("heading", { name: "临时房间" }))).toBe(true);
+    expect(top?.contains(peer)).toBe(true);
     expect(peer.placeholder).toBe("粘贴地址或二维码");
     const peerField = peer.closest(".field");
     if (!(peerField instanceof HTMLElement)) {

@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import App from "./App";
 import { LocaleProvider } from "./i18n";
 import { emitBrowserEvent, listSessions, resetBrowserRooms } from "./lib/wails";
 import { ROOM_PINS_KEY } from "./lib/roomPins";
+import { ROOM_NAMES_KEY } from "./lib/roomNames";
 
 beforeEach(() => {
   resetBrowserRooms();
@@ -57,14 +58,14 @@ describe("chat search and room pins", () => {
     expect(await screen.findByText("echo")).toBeTruthy();
     expect(screen.getByText("alpha-cat")).toBeTruthy();
 
-    await user.type(screen.getByRole("searchbox", { name: "Search messages" }), "ALPHA");
-    expect(screen.getByText("alpha").classList.contains("chat-hit")).toBe(true);
-    expect(screen.queryByText("echo")).toBeNull();
-
-    await user.clear(screen.getByRole("searchbox", { name: "Search messages" }));
-    await user.type(screen.getByRole("searchbox", { name: "Search messages" }), "missing-word");
-    expect(screen.getByText("No messages match.")).toBeTruthy();
-    expect(screen.queryByText("alpha-cat")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Chat history" }));
+    const dialog = screen.getByRole("dialog", { name: "Chat history" });
+    expect(within(dialog).getByRole("tab", { name: "All" }).getAttribute("aria-selected")).toBe("true");
+    expect(within(dialog).getByText("alpha-cat")).toBeTruthy();
+    expect(within(dialog).getByText("echo")).toBeTruthy();
+    await user.click(within(dialog).getByRole("tab", { name: "Files" }));
+    expect(within(dialog).getByText("Nothing here yet.")).toBeTruthy();
+    expect(screen.getByText("alpha-cat")).toBeTruthy();
   });
 
   it("does not reveal a sealed burn message through search", async () => {
@@ -88,8 +89,9 @@ describe("chat search and room pins", () => {
     });
     expect(await screen.findByText("Burn after reading")).toBeTruthy();
     expect(screen.queryByText("secret-burn")).toBeNull();
-    await user.type(screen.getByRole("searchbox", { name: "Search messages" }), "secret-burn");
-    expect(screen.getByText("No messages match.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Chat history" }));
+    const dialog = screen.getByRole("dialog", { name: "Chat history" });
+    expect(within(dialog).queryByText("secret-burn")).toBeNull();
     expect(screen.queryByText("secret-burn")).toBeNull();
   });
 
@@ -115,5 +117,20 @@ describe("chat search and room pins", () => {
     const after = [...document.querySelectorAll(".nav-room-list .nav-room-primary")].map((node) => node.textContent);
     expect(after[0]).toBe(abbrev(second));
     expect(localStorage.getItem(ROOM_PINS_KEY)).toBe("[]");
+  });
+
+  it("renames a room from a click on its name", async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await user.click(screen.getByRole("button", { name: "Create temporary room" }));
+    const address = await waitRoomAddress();
+    const name = document.querySelector(".nav-room-primary") as HTMLElement;
+    await user.click(name);
+    const input = screen.getByRole("textbox", { name: "Room name" });
+    await user.type(input, "Study");
+    await user.keyboard("{Enter}");
+    expect(document.querySelector(".nav-room-primary")?.textContent).toBe("Study");
+    const stored = JSON.parse(localStorage.getItem(ROOM_NAMES_KEY) ?? "{}") as Record<string, string>;
+    expect(stored[address]).toBe("Study");
   });
 });

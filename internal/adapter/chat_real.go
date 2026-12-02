@@ -203,9 +203,28 @@ func (r *realRoom) SendEnvelopeTo(ctx context.Context, peer string, port uint16,
 	}
 	conn, err := cl.DialTCPPort(ctx, port)
 	if err != nil {
+		r.dropClient(peer, cl)
 		return err
 	}
-	return writeAndHalfClose(conn, frame)
+	if err := writeAndHalfClose(conn, frame); err != nil {
+		r.dropClient(peer, cl)
+		return err
+	}
+	return nil
+}
+
+// dropClient forgets a dialer that just failed. The next send builds a new
+// one, so an early miss (the other computer is not reachable yet) does not
+// stick for the rest of the visit.
+func (r *realRoom) dropClient(peer string, cl *tailcat.Client) {
+	r.dialMu.Lock()
+	if r.dialers != nil && r.dialers[peer] == cl {
+		delete(r.dialers, peer)
+	}
+	r.dialMu.Unlock()
+	if cl != nil {
+		cl.Close()
+	}
 }
 
 func (r *realRoom) Close() error {

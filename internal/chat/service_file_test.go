@@ -88,7 +88,7 @@ func TestOfficialFileIsOneEnvelope(t *testing.T) {
 	if tr.Mode != modeFull {
 		t.Fatalf("mode=%s", tr.Mode)
 	}
-	var files, chunks, begins int
+	var files, metas, chunks, begins int
 	for _, frame := range fake.FramesTo("tc:fake-official") {
 		meta, payload, err := Unpack(frame.Frame)
 		if err != nil {
@@ -100,14 +100,19 @@ func TestOfficialFileIsOneEnvelope(t *testing.T) {
 			if meta["name"] != "note.txt" || string(payload) != string(body) || meta["burn"] != true {
 				t.Fatalf("meta=%v payload=%q", meta, payload)
 			}
+		case "file-meta":
+			metas++
+			if meta["name"] != "note.txt" || len(payload) != 0 {
+				t.Fatalf("meta=%v", meta)
+			}
 		case "file-chunk":
 			chunks++
 		case "file-begin":
 			begins++
 		}
 	}
-	if files != 1 || chunks != 0 || begins != 0 {
-		t.Fatalf("files=%d chunks=%d begins=%d", files, chunks, begins)
+	if metas != 1 || files != 1 || chunks != 0 || begins != 0 {
+		t.Fatalf("metas=%d files=%d chunks=%d begins=%d", metas, files, chunks, begins)
 	}
 }
 
@@ -424,5 +429,27 @@ func TestOneDeepQueueReplaces(t *testing.T) {
 		if msg.Name == "b.txt" {
 			t.Fatal("queued file was not replaced")
 		}
+	}
+}
+
+func TestFileBeginShowsTheFileBeforeBytes(t *testing.T) {
+	svc := New(adapter.NewFake())
+	const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	frame := mustPack(t, map[string]any{
+		"type":    "file-begin",
+		"id":      id,
+		"name":    "pic.png",
+		"mime":    "image/png",
+		"size":    4,
+		"preview": "data:image/png;base64,aaaa",
+		"replyTo": "tc:peer",
+	}, nil)
+	svc.onInbound("room", adapter.ChatEvent{Port: portControl, Data: frame})
+	tr := waitTransfer(t, svc, id, statusMeta)
+	if tr.Dir != "in" || tr.Name != "pic.png" || tr.Preview == "" || tr.Offset != 0 {
+		t.Fatalf("%+v", tr)
+	}
+	if len(svc.Messages()) != 0 {
+		t.Fatal("file was stored before any bytes arrived")
 	}
 }

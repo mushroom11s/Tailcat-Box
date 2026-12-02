@@ -31,12 +31,20 @@ type RemoteApp = {
   StartRemoteHostKey?: (name: string) => Promise<RemoteView>;
   SetRemoteRelay?: (region: string) => Promise<RemoteView>;
   RemoteStatus?: () => Promise<RemoteView>;
-  ConnectRemote?: (address: string, mode: string) => Promise<RemoteView>;
+  ConnectRemote?: (address: string, mode: string, keyName: string) => Promise<RemoteView>;
   AllowRemote?: () => Promise<void>;
   DenyRemote?: () => Promise<void>;
   EndRemote?: () => Promise<void> | void;
   SendRemoteSignal?: (meta: string) => Promise<void>;
+  SendRemoteFrame?: (jpeg: string) => Promise<void>;
+  SendRemotePing?: (id: string) => Promise<void>;
   SendRemoteInput?: (input: RemoteInput) => Promise<void>;
+  SendRemoteKey?: (code: string, down: boolean, ctrl: boolean, alt: boolean) => Promise<void>;
+  SendRemoteSAS?: () => Promise<void> | void;
+  SetRemotePicture?: (id: string) => Promise<void>;
+  SetRemoteFPS?: (id: string) => Promise<void>;
+  SetRemotePointer?: (mode: string) => Promise<void>;
+  ArmRemoteKeys?: (on: boolean) => Promise<void> | void;
 };
 
 function goApp(): RemoteApp | null {
@@ -187,12 +195,12 @@ export async function startRemoteHost(permanent: boolean): Promise<RemoteView> {
   return publishPreview({ role: "host", state: "listening", address: "tc:preview-host", code, token: permanent ? "permanent" : "temp", forever: permanent });
 }
 
-export async function connectRemote(address: string): Promise<RemoteView> {
+export async function connectRemote(address: string, keyName = ""): Promise<RemoteView> {
   const app = goApp();
   if (app?.ConnectRemote) {
     // Mode used to be desk/play/assist UI labels only; wire protocol still
     // expects a value, so we always send desk.
-    return app.ConnectRemote(address, "desk");
+    return app.ConnectRemote(address, "desk", keyName);
   }
   return publishPreview({ role: "guest", state: "waiting", peer: address.trim(), mode: "desk" });
 }
@@ -228,6 +236,20 @@ export async function endRemote(): Promise<void> {
   publishPreview({ role: "", state: "idle" });
 }
 
+export async function sendRemotePing(id: string): Promise<void> {
+  const app = goApp();
+  if (app?.SendRemotePing && id) {
+    await app.SendRemotePing(id);
+  }
+}
+
+export async function sendRemoteFrame(jpeg: string): Promise<void> {
+  const app = goApp();
+  if (app?.SendRemoteFrame && jpeg) {
+    await app.SendRemoteFrame(jpeg);
+  }
+}
+
 export async function sendRemoteSignal(meta: string): Promise<void> {
   const app = goApp();
   if (app?.SendRemoteSignal) {
@@ -240,6 +262,43 @@ export async function sendRemoteInput(input: RemoteInput): Promise<void> {
   if (app?.SendRemoteInput) {
     await app.SendRemoteInput(input);
   }
+}
+
+export async function sendRemoteKey(code: string, down: boolean, ctrl: boolean, alt: boolean): Promise<void> {
+  const app = goApp();
+  if (!code) {
+    return;
+  }
+  if (app?.SendRemoteKey) {
+    await app.SendRemoteKey(code, down, ctrl, alt);
+    return;
+  }
+  await sendRemoteInput({ kind: "key", code, down });
+}
+
+export function armRemoteKeys(on: boolean): void {
+  const app = goApp();
+  void app?.ArmRemoteKeys?.(on);
+}
+
+export async function sendRemotePicture(id: string): Promise<void> {
+  const app = goApp();
+  await app?.SetRemotePicture?.(id);
+}
+
+export async function sendRemoteFPS(id: string): Promise<void> {
+  const app = goApp();
+  await app?.SetRemoteFPS?.(id);
+}
+
+export async function sendRemotePointer(mode: string): Promise<void> {
+  const app = goApp();
+  await app?.SetRemotePointer?.(mode);
+}
+
+export async function sendRemoteSAS(): Promise<void> {
+  const app = goApp();
+  await app?.SendRemoteSAS?.();
 }
 
 export function isRemoteEvent(ev: TailcatEvent): boolean {

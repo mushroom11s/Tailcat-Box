@@ -27,6 +27,7 @@ import {
   StartRecv as bindStartRecv,
   ResendChatFile as bindResendChatFile,
   RestartChatRoom as bindRestartChatRoom,
+  SetChatRelay as bindSetChatRelay,
   SaveChatFile as bindSaveChatFile,
   CaptureDesk as bindCaptureDesk,
   SendChatFile as bindSendChatFile,
@@ -864,6 +865,18 @@ export async function restartChatRoom(roomID: string, keyName: string): Promise<
     return asSession(await bindRestartChatRoom(roomID, keyName));
   }
   return fakeRestartChatRoom(roomID, keyName);
+}
+
+export async function setChatRelay(roomID: string, token: string): Promise<Session> {
+  if (hasWailsBindings()) {
+    return asSession(await bindSetChatRelay(roomID, token));
+  }
+  const current = browserRooms.get(roomID);
+  if (!current) {
+    throw new Error("Unknown room.");
+  }
+  void token;
+  return fakeRestartChatRoom(roomID, current.keyName);
 }
 
 export async function stopChatRoom(roomID: string): Promise<void> {
