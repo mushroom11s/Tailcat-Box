@@ -2,6 +2,35 @@ import { callUnsupportedError, iceServers, screenUnavailableError } from "./live
 
 export type VideoBox = { left: number; top: number; width: number; height: number };
 
+/** Where the picture sits inside a window. A 16:10 desktop stays 16:10 inside a wider window. */
+export function fittedSize(
+  boxW: number,
+  boxH: number,
+  videoW: number,
+  videoH: number,
+): { x: number; y: number; width: number; height: number } | null {
+  if (boxW <= 0 || boxH <= 0 || videoW <= 0 || videoH <= 0) {
+    return null;
+  }
+  const scale = Math.min(boxW / videoW, boxH / videoH);
+  const width = videoW * scale;
+  const height = videoH * scale;
+  return { x: (boxW - width) / 2, y: (boxH - height) / 2, width, height };
+}
+
+/** The picture element already is the screen, so the click maps straight across it. */
+export function elementPoint(box: VideoBox, clientX: number, clientY: number): { x: number; y: number } | null {
+  if (box.width <= 0 || box.height <= 0) {
+    return null;
+  }
+  const x = (clientX - box.left) / box.width;
+  const y = (clientY - box.top) / box.height;
+  if (x < 0 || y < 0 || x > 1 || y > 1) {
+    return null;
+  }
+  return { x, y };
+}
+
 /** Map a click onto the displayed picture. Letterboxed pixels are outside the screen. */
 export function videoPoint(
   box: VideoBox,
@@ -12,14 +41,14 @@ export function videoPoint(
 ): { x: number; y: number } | null {
   const vw = videoWidth > 0 ? videoWidth : box.width;
   const vh = videoHeight > 0 ? videoHeight : box.height;
-  if (vw <= 0 || vh <= 0 || box.width <= 0 || box.height <= 0) {
+  const fit = fittedSize(box.width, box.height, vw, vh);
+  if (!fit) {
     return null;
   }
-  const scale = Math.min(box.width / vw, box.height / vh);
-  const dw = vw * scale;
-  const dh = vh * scale;
-  const ox = box.left + (box.width - dw) / 2;
-  const oy = box.top + (box.height - dh) / 2;
+  const ox = box.left + fit.x;
+  const oy = box.top + fit.y;
+  const dw = fit.width;
+  const dh = fit.height;
   const x = (clientX - ox) / dw;
   const y = (clientY - oy) / dh;
   if (x < 0 || y < 0 || x > 1 || y > 1) {

@@ -1462,6 +1462,22 @@ func (a *App) SetRemotePicture(id string) error {
 	return a.remote.SetPicture(id)
 }
 
+// SetRemoteFPS asks the controlled computer for 15, 30, 60, or auto frames per second.
+func (a *App) SetRemoteFPS(id string) error {
+	if a.remote == nil {
+		return fmt.Errorf("remote control is not available")
+	}
+	return a.remote.SetFPS(id)
+}
+
+// SetRemotePointer chooses smart, remote, or local cursor drawing.
+func (a *App) SetRemotePointer(mode string) error {
+	if a.remote == nil {
+		return fmt.Errorf("remote control is not available")
+	}
+	return a.remote.SetPointer(mode)
+}
+
 // SendRemoteSAS asks the controlled computer to open the Windows security screen.
 func (a *App) SendRemoteSAS() {
 	if a.remote == nil {

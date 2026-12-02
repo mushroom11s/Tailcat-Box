@@ -122,6 +122,9 @@ describe("remote session window", () => {
     expect(popup.document.body.textContent).toContain("窗口");
     expect(popup.document.body.textContent).toContain("安全");
     expect(popup.document.body.textContent).toContain("外设");
+    expect(popup.document.body.textContent).toContain("智能鼠标");
+    popup.document.body.querySelector<HTMLButtonElement>(".mouse-choice[data-mode='local']")?.click();
+    expect(popup.document.body.querySelector(".mouse-choice.on")?.getAttribute("data-mode")).toBe("local");
     expect(popup.document.body.textContent).toContain("更多");
     expect(popup.document.body.querySelector<HTMLInputElement>(".send-keys")?.checked).toBe(true);
     expect(popup.document.body.querySelector("button.center")).toBeNull();
@@ -254,6 +257,64 @@ describe("remote session window", () => {
     vi.advanceTimersByTime(1200);
     expect(onClosed).not.toHaveBeenCalled();
     expect(onFailed).toHaveBeenCalledOnce();
+  });
+
+  it("opens the transfer list when a copied file finishes", () => {
+    const popup = fakePopup();
+    vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+    const handle = openRemoteSessionWindow({
+      title: "远程连接",
+      peer: "tc:desk",
+      stream: stream(),
+      controllingLabel: "正在控制",
+      path: { kind: "direct", label: "直连", quality: "720p" },
+      fitLabel: "适应窗口",
+      actualLabel: "原始大小",
+      fullscreenLabel: "全屏",
+      exitFullscreenLabel: "退出全屏",
+      endLabel: "结束",
+      onInput: vi.fn(),
+      onEnd: vi.fn(),
+      onClosed: vi.fn(),
+    });
+    handle?.setTransfers([{ id: "1", name: "note.txt", offset: 4, size: 4, dir: "out", status: "done" }]);
+    const bar = popup.document.body.querySelector(".bar");
+    const xfer = bar?.querySelector(".xfer");
+    const center = bar?.querySelector(".center");
+    expect(xfer?.classList.contains("open")).toBe(true);
+    expect(center).toBeTruthy();
+    expect(xfer && center ? xfer.compareDocumentPosition(center) & Node.DOCUMENT_POSITION_FOLLOWING : 0).toBeTruthy();
+    expect(popup.document.body.textContent).toContain("note.txt");
+    expect(popup.document.body.textContent).toContain("100%");
+    expect(popup.document.body.textContent).toContain("帧率");
+    popup.document.body.querySelector<HTMLButtonElement>(".fps-choice[data-fps='30']")?.click();
+    expect(popup.document.body.querySelector(".fps-choice.on")?.getAttribute("data-fps")).toBe("30");
+  });
+
+  it("shows how many frames arrived in the connection info", () => {
+    vi.useFakeTimers();
+    const popup = fakePopup();
+    vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+    const handle = openRemoteSessionWindow({
+      title: "远程连接",
+      peer: "tc:desk",
+      stream: stream(),
+      controllingLabel: "正在控制",
+      path: { kind: "direct", label: "直连", quality: "720p" },
+      fitLabel: "适应窗口",
+      actualLabel: "原始大小",
+      fullscreenLabel: "全屏",
+      exitFullscreenLabel: "退出全屏",
+      endLabel: "结束",
+      onInput: vi.fn(),
+      onEnd: vi.fn(),
+      onClosed: vi.fn(),
+    });
+    handle?.setFrame("data:image/jpeg;base64,aaaa");
+    handle?.setFrame("data:image/jpeg;base64,bbbb");
+    vi.advanceTimersByTime(1000);
+    expect(popup.document.body.querySelector(".bar .fps")?.textContent).toBe("2 fps");
+    expect(popup.document.body.querySelector(".hud .fps")?.textContent).toBe("2 fps");
   });
 
   it("returns null when the popup is blocked", () => {

@@ -1,7 +1,7 @@
 import iconHref from "../assets/icon.png?inline";
 import { armRemoteKeys, sendRemoteKey, type RemoteInput } from "./remoteDesk";
-import { videoPoint } from "./remoteMedia";
-import { createH264Painter, placeCursor, type H264Painter, type RemoteCursor, type RemoteVideoFrame } from "./remoteVideo";
+import { elementPoint, fittedSize, videoPoint } from "./remoteMedia";
+import { createH264Painter, type H264Painter, type RemoteCursor, type RemoteVideoFrame } from "./remoteVideo";
 
 export type RemoteTransfer = {
   id: string;
@@ -100,11 +100,22 @@ type Opts = {
   picture720?: string;
   picture1080?: string;
   picture1440?: string;
+  fpsLabel?: string;
+  fpsAuto?: string;
+  fps60?: string;
+  fps30?: string;
+  fps15?: string;
+  onRate?: (id: string) => void;
   transferLabel?: string;
   transferEmpty?: string;
   transferIn?: string;
   transferOut?: string;
   onPicture?: (id: string) => void;
+  mouseLabel?: string;
+  mouseSmart?: string;
+  mouseRemote?: string;
+  mouseLocal?: string;
+  onPointer?: (mode: "smart" | "remote" | "local") => void;
   onSAS?: () => void;
   onInput: (input: RemoteInput) => void;
   onEnd: () => void;
@@ -165,7 +176,16 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
   let sendKeysBox: HTMLInputElement;
   let networkBox: HTMLInputElement;
   let paintLink: (link: RemoteWindowLink) => void = () => undefined;
+  let layoutPicture: () => void = () => undefined;
+  let pointerMode: "smart" | "remote" | "local" = "smart";
+  let cursorShowing = true;
+  let cursorArrow = true;
+  let paintLocalCursor: () => void = () => undefined;
   let hudTime: HTMLDivElement;
+  let barFps: HTMLSpanElement;
+  let hudFps: HTMLElement;
+  let fpsText = "";
+  let paintInfo: () => void = () => undefined;
   try {
     const doc = win.document;
     doc.title = opts.title;
@@ -174,12 +194,13 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     style.textContent = [
       "html,body{height:100%;margin:0;background:#0e0e10;overflow:hidden;}",
       "*,*::before,*::after{box-sizing:border-box;}",
-      ".stage{position:absolute;top:40px;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;overflow:auto;background:#000;}",
+      ".stage{position:absolute;top:40px;left:0;right:0;bottom:0;overflow:hidden;background:#000;}",
+      ".stage.actual{overflow:auto;}",
       "body.bar-away .stage{top:0;}",
       "video{display:none;}",
-      "img.shot,canvas.shot{display:block;width:100%;height:100%;object-fit:contain;background:#000;cursor:none;outline:none;}",
+      "img.shot,canvas.shot{position:absolute;left:0;top:0;z-index:1;display:block;max-width:100%;max-height:100%;object-fit:contain;background:#000;outline:none;}",
       "canvas.shot{display:none;}",
-      "img.shot.actual,canvas.shot.actual{width:auto;height:auto;max-width:none;max-height:none;object-fit:none;}",
+      "img.shot.actual,canvas.shot.actual{position:relative;max-width:none;max-height:none;object-fit:none;}",
       "img.cursor{position:absolute;left:0;top:0;pointer-events:none;z-index:3;display:none;}",
       ".bar{position:absolute;top:0;left:0;right:0;height:40px;display:flex;align-items:center;gap:10px;padding:0 10px 0 14px;background:#e7e9ee;color:#1f2329;font:13px/1.2 'Microsoft YaHei UI',sans-serif;z-index:4;box-shadow:inset 0 -1px rgba(15,18,28,.08);}",
       ".bar.away{transform:translateY(-100%);opacity:0;pointer-events:none;}",
@@ -195,7 +216,7 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
       ".path-tip{display:none;position:absolute;top:calc(100% + 8px);left:0;padding:4px 8px;border-radius:8px;background:#111;color:#fff;font:12px/1.2 sans-serif;white-space:nowrap;pointer-events:none;z-index:4;}",
       ".path:hover .path-tip{display:block;}",
       ".path-tip.off,.path:hover .path-tip.off{display:none;}",
-      ".quality{color:inherit;font-size:12px;white-space:nowrap;}",
+      ".quality,.fps{color:inherit;font-size:12px;white-space:nowrap;}",
       ".clock{font-variant-numeric:tabular-nums;font-weight:700;color:#1f8a4c;white-space:nowrap;}",
       ".bar.relay .clock{color:#c47b00;}",
       ".center{padding:0 8px;color:#1f2329;font-weight:650;}",
@@ -213,20 +234,21 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
       ".item.open>.sub{display:block;}",
       ".sub .item,.check{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:0 10px;border-radius:8px;background:transparent;font-size:13px;cursor:pointer;}",
       ".picture-line,.panel-time{display:block;padding:8px 10px;font-size:12px;color:#5c6370;}",
-      ".sub>.picture-choice.on{background:#e7f6ee;font-weight:650;}",
-      ".sub>.picture-choice.on:hover{background:#dff3e8;}",
-      ".picture-choice.on::before{content:'✓';color:#1f8a4c;}",
-      ".xfer{position:absolute;left:12px;bottom:12px;z-index:5;font:12px/1.3 'Microsoft YaHei UI',sans-serif;color:#f4f5f7;}",
-      ".xfer-tab{height:28px;padding:0 10px;border-radius:8px;background:rgba(32,36,44,.78);color:#f4f5f7;}",
-      ".xfer-panel{display:none;position:absolute;left:0;bottom:calc(100% + 8px);width:260px;max-height:240px;overflow:auto;padding:8px;border-radius:12px;background:rgba(32,36,44,.92);box-shadow:0 10px 28px rgba(0,0,0,.28);}",
+      ".sub>.picture-choice.on,.sub>.mouse-choice.on,.sub>.fps-choice.on{background:#e7f6ee;font-weight:650;}",
+      ".sub>.picture-choice.on:hover,.sub>.mouse-choice.on:hover,.sub>.fps-choice.on:hover{background:#dff3e8;}",
+      ".picture-choice.on::before,.mouse-choice.on::before,.fps-choice.on::before{content:'✓';color:#1f8a4c;}",
+      ".xfer{position:relative;display:flex;align-items:center;height:40px;z-index:6;}",
+      ".xfer-tab{height:28px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:#1f2329;font:650 13px/1 'Microsoft YaHei UI',sans-serif;cursor:pointer;}",
+      ".xfer-tab:hover,.xfer.open>.xfer-tab{background:#f2f3f5;}",
+      ".xfer-panel{display:none;position:absolute;top:100%;right:0;width:260px;max-height:240px;overflow:auto;padding:8px;border-radius:12px;background:#fff;color:#1f2329;border:1px solid rgba(15,18,28,.06);box-shadow:0 10px 28px rgba(15,18,28,.16);}",
       ".xfer:hover>.xfer-panel,.xfer.open>.xfer-panel{display:block;}",
-      ".xfer-empty{padding:8px 4px;color:#c5c8ce;}",
+      ".xfer-empty{padding:8px 4px;color:#5c6370;}",
       ".xfer-row{padding:6px 4px;}",
       ".xfer-name{display:flex;justify-content:space-between;gap:8px;}",
       ".xfer-track{height:4px;margin-top:6px;border-radius:99px;background:rgba(255,255,255,.18);overflow:hidden;}",
       ".xfer-track i{display:block;height:100%;width:0;border-radius:99px;background:#3dd68c;}",
       ".xfer-row.error .xfer-track i{background:#e34d59;}",
-      ".hud .quality[hidden],.hud .latency[hidden]{display:none;}",
+      ".hud .quality[hidden],.hud .latency[hidden],.fps[hidden]{display:none;}",
       "button{appearance:none;border:0;background:transparent;font:inherit;cursor:pointer;}",
     ].join("");
     const built = doc.createElement("video");
@@ -268,6 +290,9 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     path.append(pathDot, pathTip, pathText);
     const quality = doc.createElement("span");
     quality.className = "quality";
+    barFps = doc.createElement("span");
+    barFps.className = "fps";
+    barFps.hidden = true;
     const spacer = doc.createElement("span");
     spacer.className = "spacer";
     clock = doc.createElement("span");
@@ -335,6 +360,36 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
       }
       markPicture();
     });
+    const fpsButtons: HTMLButtonElement[] = [];
+    let fpsPick = "auto";
+    const markFps = () => {
+      for (const btn of fpsButtons) {
+        btn.classList.toggle("on", btn.dataset.fps === fpsPick);
+      }
+    };
+    flyout(opts.fpsLabel || "帧率", (sub) => {
+      for (const [id, label] of [
+        ["auto", opts.fpsAuto || "自动"],
+        ["60", opts.fps60 || "60 fps"],
+        ["30", opts.fps30 || "30 fps"],
+        ["15", opts.fps15 || "15 fps"],
+      ] as const) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "item fps-choice";
+        btn.dataset.fps = id;
+        btn.textContent = label;
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          fpsPick = id;
+          markFps();
+          opts.onRate?.(id);
+        });
+        fpsButtons.push(btn);
+        sub.append(btn);
+      }
+      markFps();
+    });
     const fitBtn = doc.createElement("button");
     fitBtn.type = "button";
     fitBtn.className = "item fit";
@@ -349,7 +404,40 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     sendKeysBox.type = "checkbox";
     sendKeysBox.className = "send-keys";
     sendKeysBox.checked = true;
-    flyout(opts.inputLabel || "外设", (sub) => sub.append(checkRow(sendKeysBox, opts.sendKeysLabel || "发送快捷键到被控端")));
+    const mouseButtons: HTMLButtonElement[] = [];
+    const markMouse = () => {
+      for (const btn of mouseButtons) {
+        btn.classList.toggle("on", btn.dataset.mode === pointerMode);
+      }
+    };
+    flyout(opts.inputLabel || "外设", (sub) => {
+      sub.append(checkRow(sendKeysBox, opts.sendKeysLabel || "发送快捷键到被控端"));
+      const label = doc.createElement("div");
+      label.className = "picture-line";
+      label.textContent = opts.mouseLabel || "鼠标模式";
+      sub.append(label);
+      for (const [mode, text] of [
+        ["smart", opts.mouseSmart || "智能鼠标"],
+        ["remote", opts.mouseRemote || "使用被控端鼠标"],
+        ["local", opts.mouseLocal || "使用主控端鼠标"],
+      ] as const) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "item mouse-choice";
+        btn.dataset.mode = mode;
+        btn.textContent = text;
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          pointerMode = mode;
+          markMouse();
+          paintLocalCursor();
+          opts.onPointer?.(mode);
+        });
+        mouseButtons.push(btn);
+        sub.append(btn);
+      }
+      markMouse();
+    });
     networkBox = doc.createElement("input");
     networkBox.type = "checkbox";
     networkBox.className = "show-network";
@@ -375,9 +463,11 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     const hudPath = doc.createElement("div");
     const hudLatency = doc.createElement("div");
     hudLatency.className = "latency";
-    hud.append(hudTime, hudPath, quality, hudLatency);
+    hudFps = doc.createElement("div");
+    hudFps.className = "fps";
+    hudFps.hidden = true;
+    hud.append(hudTime, hudPath, quality, hudLatency, hudFps);
     menu.append(centerBtn, panel);
-    bar.append(title, peer, spacer, path, clock, menu);
     const favicon = doc.createElement("link");
     favicon.rel = "icon";
     favicon.href = iconHref;
@@ -393,10 +483,16 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     const xferList = doc.createElement("div");
     xferPanel.append(xferList);
     xfer.append(xferTab, xferPanel);
+    let xferTimer = 0;
     paintTransfers = (items) => {
       xferList.replaceChildren();
       const active = items.some((item) => item.status === "active");
-      xfer.classList.toggle("open", active);
+      const notable = items.some((item) => item.status === "active" || item.status === "done" || item.status === "error");
+      window.clearTimeout(xferTimer);
+      xfer.classList.toggle("open", notable);
+      if (notable && !active) {
+        xferTimer = window.setTimeout(() => xfer.classList.remove("open"), 4000);
+      }
       const count = items.filter((item) => item.status === "active").length;
       xferTab.textContent = count > 0 ? `${opts.transferLabel || "传输"} ${count}` : opts.transferLabel || "传输";
       if (items.length === 0) {
@@ -429,8 +525,13 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     };
     paintTransfers([]);
     doc.body.classList.add("show-network");
-    doc.body.append(stage, bar, hud, xfer);
+    bar.append(title, peer, spacer, path, clock, barFps, xfer, menu);
+    doc.body.append(stage, bar, hud);
     video = built;
+    let linkParts: string[] = [];
+    paintInfo = () => {
+      pictureLine.textContent = [...linkParts, fpsText].filter(Boolean).join(" · ");
+    };
     paintLink = (link: RemoteWindowLink) => {
       path.className = `path ${link.kind || "checking"}`;
       pathText.textContent = link.label;
@@ -445,29 +546,80 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
       bar.classList.toggle("relay", link.kind === "derp");
       hudLatency.textContent = known ? `${ms} ms` : "";
       hudLatency.hidden = !known;
-      const parts = [link.quality, link.label, known ? `${ms} ms` : ""].filter(Boolean);
-      pictureLine.textContent = parts.join(" · ");
+      linkParts = [link.quality, link.label, known ? `${ms} ms` : ""].filter(Boolean);
+      paintInfo();
     };
     paintLink(opts.path);
     let actual = false;
-    const applyFit = () => {
+    const pictureNode = () => (canvas.style.display === "block" ? canvas : shot);
+    paintLocalCursor = () => {
+      const hide = pointerMode === "remote" || (pointerMode === "smart" && (!cursorShowing || !cursorArrow));
+      const value = hide ? "none" : "";
+      shot.style.cursor = value;
+      canvas.style.cursor = value;
+    };
+    layoutPicture = () => {
+      const node = pictureNode();
+      const width = node instanceof HTMLCanvasElement ? node.width : node.naturalWidth || video.videoWidth;
+      const height = node instanceof HTMLCanvasElement ? node.height : node.naturalHeight || video.videoHeight;
+      stage.classList.toggle("actual", actual);
       video.classList.toggle("actual", actual);
       shot.classList.toggle("actual", actual);
       canvas.classList.toggle("actual", actual);
-      const width = (canvas.style.display === "block" ? canvas.width : 0) || shot.naturalWidth || video.videoWidth;
-      const height = (canvas.style.display === "block" ? canvas.height : 0) || shot.naturalHeight || video.videoHeight;
-      const sized = canvas.style.display === "block" ? canvas : shot;
-      if (actual && width > 0) {
-        sized.style.width = `${width}px`;
-        sized.style.height = `${height}px`;
-      } else {
-        shot.style.width = "";
-        shot.style.height = "";
-        canvas.style.width = "";
-        canvas.style.height = "";
+      if (actual) {
+        node.style.position = "relative";
+        node.style.left = "";
+        node.style.top = "";
+        node.style.maxWidth = "none";
+        node.style.maxHeight = "none";
+        node.style.objectFit = "none";
+        if (width > 0 && height > 0) {
+          node.style.width = `${width}px`;
+          node.style.height = `${height}px`;
+        }
+        fitBtn.textContent = opts.fitLabel;
+        return;
       }
-      fitBtn.textContent = actual ? opts.fitLabel : opts.actualLabel;
+      const barH = doc.body.classList.contains("bar-away") ? 0 : 40;
+      let boxW = win.innerWidth || stage.clientWidth;
+      let boxH = Math.max(0, (win.innerHeight || 0) - barH) || stage.clientHeight;
+      if (stage.clientWidth > 0 && stage.clientWidth < boxW) {
+        boxW = stage.clientWidth;
+      }
+      if (stage.clientHeight > 0 && stage.clientHeight < boxH) {
+        boxH = stage.clientHeight;
+      }
+      const fit = fittedSize(boxW, boxH, width, height);
+      node.style.position = "absolute";
+      if (!fit) {
+        node.style.left = "0";
+        node.style.top = "0";
+        node.style.width = "100%";
+        node.style.height = "100%";
+        node.style.maxWidth = "100%";
+        node.style.maxHeight = "100%";
+        node.style.objectFit = "contain";
+      } else {
+        node.style.left = `${fit.x}px`;
+        node.style.top = `${fit.y}px`;
+        node.style.width = `${fit.width}px`;
+        node.style.height = `${fit.height}px`;
+        node.style.maxWidth = "none";
+        node.style.maxHeight = "none";
+        node.style.objectFit = "fill";
+      }
+      fitBtn.textContent = opts.actualLabel;
     };
+    const applyFit = () => layoutPicture();
+    win.addEventListener("resize", () => layoutPicture());
+    const Observer =
+      (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ??
+      (typeof ResizeObserver === "function" ? ResizeObserver : null);
+    if (Observer) {
+      const observer = new Observer(() => layoutPicture());
+      observer.observe(stage);
+    }
+    shot.addEventListener("load", () => layoutPicture());
     fitBtn.addEventListener("click", (event) => {
       event.stopPropagation();
       actual = !actual;
@@ -488,7 +640,6 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
   const doc = win.document;
   const frameSlot: FrameSlot = { busy: false, pending: "" };
   let painter: H264Painter | null = null;
-  let cursorPng = "";
   const showVideo = () => {
     shot.style.display = "none";
     canvas.style.display = "block";
@@ -498,38 +649,47 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     shot.style.display = "";
   };
   const surface = () => (canvas.style.display === "block" ? canvas : shot);
+  let frameCount = 0;
+  let frameSeen = false;
+  const noteFrame = () => {
+    frameSeen = true;
+    frameCount += 1;
+  };
+  const paintFps = (value: number) => {
+    const text = frameSeen ? `${value} fps` : "";
+    barFps.textContent = text;
+    hudFps.textContent = text;
+    barFps.hidden = !text;
+    hudFps.hidden = !text;
+    fpsText = text;
+    paintInfo();
+  };
   const applyFrame = (url: string) => {
     if (url) {
       showJpeg();
+      noteFrame();
     }
     paintLatestFrame(shot, url, frameSlot);
   };
   const applyVideo = (frame: RemoteVideoFrame) => {
+    noteFrame();
     showVideo();
     if (!painter || painter.canvas !== canvas) {
       painter?.close();
       painter = createH264Painter(canvas);
     }
     painter.paint(frame);
+    layoutPicture();
     const mark = cursor.dataset.mark;
     if (mark) {
       applyCursor(JSON.parse(mark) as RemoteCursor);
     }
   };
   const applyCursor = (mark: RemoteCursor) => {
-    cursor.dataset.mark = JSON.stringify({ ...mark, png: undefined });
-    if (mark.png && mark.png !== cursorPng) {
-      cursorPng = mark.png;
-      cursor.src = `data:image/png;base64,${mark.png}`;
-    }
-    const node = surface();
-    const width = node instanceof HTMLCanvasElement ? node.width : node.naturalWidth;
-    const height = node instanceof HTMLCanvasElement ? node.height : node.naturalHeight;
-    if (canvas.style.display !== "block") {
-      cursor.style.display = "none";
-      return;
-    }
-    placeCursor(node, cursor, width, height, mark);
+    cursor.style.display = "none";
+    cursorShowing = mark.showing !== false;
+    cursorArrow = mark.arrow === true;
+    paintLocalCursor();
   };
   const applyStream = (stream: MediaStream | null) => {
     try {
@@ -560,6 +720,7 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
   let dragging = false;
   const syncChrome = () => {
     doc.body.classList.toggle("bar-away", bar.style.transform === "none");
+    layoutPicture();
   };
   const syncBar = () => {
     const fullscreen = Boolean(doc.fullscreenElement);
@@ -579,6 +740,10 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
   };
   paintClock();
   const clockTimer = host.setInterval(paintClock, 1000);
+  const fpsTimer = host.setInterval(() => {
+    paintFps(frameCount);
+    frameCount = 0;
+  }, 1000);
   const closeMenu = () => {
     bar.classList.remove("center-open");
     panel.querySelectorAll(".item.open").forEach((node) => node.classList.remove("open"));
@@ -675,11 +840,14 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
   bar.addEventListener("pointercancel", stopDrag);
 
   let moveAt = 0;
-  const pointOf = (event: PointerEvent) => {
-    const node = surface();
+  const pointOf = (event: MouseEvent) => {
+    const node = event.currentTarget instanceof HTMLElement ? event.currentTarget : surface();
     const box = node.getBoundingClientRect();
-    const width = node instanceof HTMLCanvasElement ? node.width || video.videoWidth : node.naturalWidth || video.videoWidth;
-    const height = node instanceof HTMLCanvasElement ? node.height || video.videoHeight : node.naturalHeight || video.videoHeight;
+    if (node.style.objectFit === "fill" || node.style.objectFit === "none") {
+      return elementPoint(box, event.clientX, event.clientY);
+    }
+    const width = node instanceof HTMLCanvasElement ? node.width || video.videoWidth : node instanceof HTMLImageElement ? node.naturalWidth || video.videoWidth : video.videoWidth;
+    const height = node instanceof HTMLCanvasElement ? node.height || video.videoHeight : node instanceof HTMLImageElement ? node.naturalHeight || video.videoHeight : video.videoHeight;
     return videoPoint(box, width, height, event.clientX, event.clientY);
   };
   const sendPointer = (event: PointerEvent, kind: "move" | "down" | "up") => {
@@ -717,6 +885,10 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     node.addEventListener("contextmenu", (event) => event.preventDefault());
     node.addEventListener("wheel", (event) => {
       event.preventDefault();
+      const point = pointOf(event);
+      if (point) {
+        opts.onInput({ kind: "move", x: point.x, y: point.y });
+      }
       const dy = event.deltaY > 0 ? 1 : event.deltaY < 0 ? -1 : 0;
       if (dy) {
         opts.onInput({ kind: "wheel", dy });
@@ -765,6 +937,7 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     painter = null;
     host.clearInterval(timer);
     host.clearInterval(clockTimer);
+    host.clearInterval(fpsTimer);
     if (closePopup) {
       try {
         win.close();
@@ -791,6 +964,8 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     }
   }, opts.pollMs ?? 400);
 
+  opts.onPointer?.("smart");
+  paintLocalCursor();
   return {
     setStream: applyStream,
     setFrame: applyFrame,

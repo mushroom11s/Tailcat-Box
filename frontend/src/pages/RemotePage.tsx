@@ -25,6 +25,8 @@ import {
   sendRemotePing,
   sendRemoteSAS,
   sendRemotePicture,
+  sendRemoteFPS,
+  sendRemotePointer,
   remoteStatus,
   sendRemoteSignal,
   setRemoteRelay,
@@ -36,9 +38,9 @@ import {
   type RemoteInput,
   type RemoteView,
 } from "../lib/remoteDesk";
-import { createRemoteMedia, videoPoint, type RemoteMedia, type RemoteQuality } from "../lib/remoteMedia";
+import { createRemoteMedia, elementPoint, fittedSize, videoPoint, type RemoteMedia, type RemoteQuality } from "../lib/remoteMedia";
 import { openRemoteSessionWindow, formatRemoteClock, paintLatestFrame, type RemoteSessionWindow, type RemoteTransfer } from "../lib/remoteSessionWindow";
-import { createH264Painter, parseCursorEvent, parseVideoEvent, placeCursor, type H264Painter, type RemoteCursor, type RemoteVideoFrame } from "../lib/remoteVideo";
+import { createH264Painter, parseCursorEvent, parseVideoEvent, type H264Painter, type RemoteCursor, type RemoteVideoFrame } from "../lib/remoteVideo";
 import { copyQrImage } from "../lib/copyQrImage";
 import { encodeQrDataURL, shareableAddress } from "../lib/qr";
 import {
@@ -194,6 +196,8 @@ export default function RemotePage({
   const shared = useRef(false);
   const hostGen = useRef(0);
   const hostIntent = useRef<"on" | "off">("off");
+  const dialing = useRef(false);
+  const dialAt = useRef(0);
   const qrTicket = useRef(0);
   const moveAt = useRef(0);
   const codes = useRef<Record<string, string>>({});
@@ -403,6 +407,23 @@ export default function RemotePage({
   }, [hasFrame, view.role, view.state]);
 
   paintPendingRef.current = () => {
+    const layoutShown = (shown: HTMLCanvasElement | HTMLImageElement | null) => {
+      if (!shown?.parentElement) {
+        return;
+      }
+      const videoW = shown instanceof HTMLCanvasElement ? shown.width : shown.naturalWidth;
+      const videoH = shown instanceof HTMLCanvasElement ? shown.height : shown.naturalHeight;
+      const fit = fittedSize(shown.parentElement.clientWidth, 480, videoW, videoH);
+      if (!fit) {
+        return;
+      }
+      shown.style.width = `${fit.width}px`;
+      shown.style.height = `${fit.height}px`;
+      shown.style.marginLeft = `${fit.x}px`;
+      shown.style.maxHeight = "none";
+      shown.style.minHeight = "0";
+      shown.style.objectFit = "fill";
+    };
     if (kindRef.current === "h264") {
       const canvas = canvasRef.current;
       const packet = pendingVideo.current;
@@ -415,15 +436,13 @@ export default function RemotePage({
         }
         current.paint(packet);
       }
-      const cursor = cursorRef.current;
-      const mark = pendingCursor.current;
-      if (cursor && mark && canvas && canvas.width > 0) {
-        if (mark.png && mark.png !== lastPng.current) {
-          lastPng.current = mark.png;
-          cursor.src = `data:image/png;base64,${mark.png}`;
-        }
-        placeCursor(canvas, cursor, canvas.width, canvas.height, mark);
+      if (cursorRef.current) {
+        cursorRef.current.style.display = "none";
       }
+      if (canvas) {
+        canvas.style.cursor = "";
+      }
+      layoutShown(canvas);
       return;
     }
     const stage = stageRef.current;
@@ -434,11 +453,34 @@ export default function RemotePage({
     if (cursorRef.current) {
       cursorRef.current.style.display = "none";
     }
+    if (stage) {
+      stage.style.cursor = "";
+    }
+    if (canvasRef.current) {
+      canvasRef.current.style.cursor = "";
+    }
+    layoutShown(stage);
   };
 
   useLayoutEffect(() => {
     paintPendingRef.current();
   });
+
+  useEffect(() => {
+    const onResize = () => paintPendingRef.current();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    const img = stageRef.current;
+    if (!img) {
+      return;
+    }
+    const onLoad = () => paintPendingRef.current();
+    img.addEventListener("load", onLoad);
+    return () => img.removeEventListener("load", onLoad);
+  }, [deskOpen, hasFrame, view.role, view.state]);
 
   useEffect(() => {
     const node = videoRef.current;
@@ -572,12 +614,27 @@ export default function RemotePage({
       picture720: t("remotePicture720"),
       picture1080: t("remotePicture1080"),
       picture1440: t("remotePicture1440"),
+      fpsLabel: t("remoteMenuFps"),
+      fpsAuto: t("remoteFpsAuto"),
+      fps60: t("remoteFps60"),
+      fps30: t("remoteFps30"),
+      fps15: t("remoteFps15"),
+      onRate: (id) => {
+        void sendRemoteFPS(id).catch(() => undefined);
+      },
       transferLabel: t("remoteTransfers"),
       transferEmpty: t("remoteTransferEmpty"),
       transferIn: t("remoteTransferIn"),
       transferOut: t("remoteTransferOut"),
       onPicture: (id) => {
         void sendRemotePicture(id).catch(() => undefined);
+      },
+      mouseLabel: t("remoteMouseMode"),
+      mouseSmart: t("remoteMouseSmart"),
+      mouseRemote: t("remoteMouseRemote"),
+      mouseLocal: t("remoteMouseLocal"),
+      onPointer: (mode) => {
+        void sendRemotePointer(mode).catch(() => undefined);
       },
       windowLabel: t("remoteMenuWindow"),
       securityLabel: t("remoteMenuSecurity"),
@@ -597,12 +654,9 @@ export default function RemotePage({
         stopGuest();
       },
       onClosed: () => {
-        // The picture stays on this page. Closing the popup must not drop the visit;
-        // a popup WebView2 tears down by itself was ending the session and the next
-        // dial was then refused.
         deskRef.current = null;
-        popupGaveUp.current = true;
         setDeskOpen(false);
+        stopGuest();
       },
       onFailed: () => {
         deskRef.current = null;
@@ -830,12 +884,31 @@ export default function RemotePage({
       }
     }
     keep(target);
+    await dial(target);
+  }
+
+  function claimDial(): boolean {
+    const now = Date.now();
+    if (dialing.current || now - dialAt.current < 1000) {
+      return false;
+    }
+    dialAt.current = now;
+    dialing.current = true;
+    return true;
+  }
+
+  async function dial(target: string): Promise<void> {
+    if (!claimDial()) {
+      return;
+    }
     try {
       onHoldKey?.(dialKey);
       setView(await connectRemote(target, dialKey));
     } catch (err) {
       onHoldKey?.("");
       showError(err);
+    } finally {
+      dialing.current = false;
     }
   }
 
@@ -947,24 +1020,18 @@ export default function RemotePage({
       return;
     }
     setDialNeed(false);
-    const dial = targetFor(raw);
-    const parsed = parseRemoteCode(dial);
+    const target = targetFor(raw);
+    const parsed = parseRemoteCode(target);
     if (parsed) {
-      const code = connectionCode(dial);
+      const code = connectionCode(target);
       if (code) {
         codes.current[shareableAddress(parsed.addr)] = code;
       }
     }
-    setAddress(dial);
+    setAddress(target);
     setError("");
-    keep(dial);
-    try {
-      onHoldKey?.(dialKey);
-      setView(await connectRemote(dial, dialKey));
-    } catch (err) {
-      onHoldKey?.("");
-      showError(err);
-    }
+    keep(target);
+    await dial(target);
   }
 
   async function makeKey(): Promise<void> {
@@ -1048,13 +1115,10 @@ export default function RemotePage({
     const node = event.currentTarget;
     const width = node instanceof HTMLVideoElement ? node.videoWidth : node instanceof HTMLCanvasElement ? node.width : node.naturalWidth;
     const height = node instanceof HTMLVideoElement ? node.videoHeight : node instanceof HTMLCanvasElement ? node.height : node.naturalHeight;
-    const point = videoPoint(
-      node.getBoundingClientRect(),
-      width,
-      height,
-      event.clientX,
-      event.clientY,
-    );
+    const box = node.getBoundingClientRect();
+    const point = node.style.objectFit === "fill"
+      ? elementPoint(box, event.clientX, event.clientY)
+      : videoPoint(box, width, height, event.clientX, event.clientY);
     if (!point) {
       return;
     }
@@ -1069,6 +1133,7 @@ export default function RemotePage({
 
   function wheel(event: WheelEvent<HTMLVideoElement | HTMLImageElement | HTMLCanvasElement>): void {
     event.preventDefault();
+    pointer(event as unknown as ReactPointerEvent<HTMLVideoElement | HTMLImageElement | HTMLCanvasElement>, "move");
     const dy = event.deltaY > 0 ? 1 : event.deltaY < 0 ? -1 : 0;
     if (dy) {
       sendInput({ kind: "wheel", dy });

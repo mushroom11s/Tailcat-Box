@@ -25,6 +25,8 @@ var (
 	procSelect            = gdiDIB.NewProc("SelectObject")
 	procDeleteDC2         = gdiDIB.NewProc("DeleteDC")
 	procDeleteObj         = gdiDIB.NewProc("DeleteObject")
+	procGetObject         = gdiDIB.NewProc("GetObjectW")
+	procGdiFlush          = gdiDIB.NewProc("GdiFlush")
 	procGetDC2            = windows.NewLazySystemDLL("user32.dll").NewProc("GetDC")
 	procReleaseDC2        = windows.NewLazySystemDLL("user32.dll").NewProc("ReleaseDC")
 )
@@ -73,18 +75,23 @@ type dxOut struct {
 }
 
 type dxSession struct {
-	device  uintptr
-	ctx     uintptr
-	outs    []dxOut
-	virt    *dib
-	scaled  *dib
-	scratch *dib
-	primed  bool
-	png     []byte
-	hotX    int
-	hotY    int
-	cw      int
-	ch      int
+	device    uintptr
+	ctx       uintptr
+	outs      []dxOut
+	virt      *dib
+	scaled    *dib
+	scratch   *dib
+	primed    bool
+	png       []byte
+	hotX      int
+	hotY      int
+	cw        int
+	ch        int
+	curSeen   bool
+	curX      int32
+	curY      int32
+	curHandle uintptr
+	curFlags  uint32
 }
 
 type dib struct {
@@ -245,15 +252,14 @@ func (s *dxSession) snap(maxW, maxH int) (pix []byte, stride, w, h int, dirty bo
 			return nil, 0, 0, 0, false, err
 		}
 		dirty = true
-		boxes = nil
 	}
-	if dirty && len(boxes) == 0 {
-		stretch(s.scaled, 0, 0, s.scaled.w, s.scaled.h, s.virt, 0, 0, s.virt.w, s.virt.h)
-	}
-	for _, box := range boxes {
+	if len(boxes) > 0 {
 		dirty = true
-		dx, dy, dw, dh := mapBox(box, s.virt.w, s.virt.h, s.scaled.w, s.scaled.h)
-		stretch(s.scaled, dx, dy, dw, dh, s.virt, int(box.left), int(box.top), int(box.right-box.left), int(box.bottom-box.top))
+	}
+	if dirty {
+		// Scale the whole desktop. Stretching each dirty rectangle on its
+		// own leaves a seam of the previous picture between them.
+		stretch(s.scaled, 0, 0, s.scaled.w, s.scaled.h, s.virt, 0, 0, s.virt.w, s.virt.h)
 	}
 	if !dirty {
 		return nil, 0, s.scaled.w, s.scaled.h, false, nil
@@ -340,12 +346,12 @@ func (s *dxSession) poll(o *dxOut) ([]rectI, bool) {
 	defer call(o.dup, slotReleaseFr)
 	defer release(resource)
 	s.readPointer(o, info.shapeBytes)
-	moves := readMoves(o.dup, info.metaBytes)
-	if s.aligned() {
-		s.applyMoves(o, moves)
-	}
 	rects := readDirty(o.dup, info.metaBytes)
-	if len(rects) == 0 {
+	moves := readMoves(o.dup, info.metaBytes)
+	// A scroll is often one move plus a thin dirty strip. Copying only that
+	// strip leaves the previous page on screen. The staging texture is the
+	// finished desktop, so any reported change replaces the whole output.
+	if len(rects) == 0 && len(moves) == 0 {
 		return nil, false
 	}
 	tex, err := query(resource, &iidTex2D)
@@ -375,42 +381,11 @@ func (s *dxSession) poll(o *dxOut) ([]rectI, bool) {
 	}
 	ox := o.left - int(metric(smXVirtualScreen))
 	oy := o.top - int(metric(smYVirtualScreen))
-	dst := s.virt.pix()
-	var placed []rectI
-	for _, r := range rects {
-		if r.right <= r.left || r.bottom <= r.top {
-			continue
-		}
-		for row := int(r.top); row < int(r.bottom) && row < o.h; row++ {
-			y := oy + row
-			if y < 0 || y >= s.virt.h {
-				continue
-			}
-			x0 := int(r.left)
-			x1 := int(r.right)
-			if x0 < 0 {
-				x0 = 0
-			}
-			if x1 > o.w {
-				x1 = o.w
-			}
-			dx := ox + x0
-			if dx < 0 {
-				x0 -= dx
-				dx = 0
-			}
-			if dx >= s.virt.w || x0 >= x1 {
-				continue
-			}
-			n := x1 - x0
-			if dx+n > s.virt.w {
-				n = s.virt.w - dx
-			}
-			copy(dst[y*s.virt.stride+dx*4:y*s.virt.stride+(dx+n)*4], src[row*srcPitch+x0*4:row*srcPitch+(x0+n)*4])
-		}
-		placed = append(placed, rectI{int32(ox) + r.left, int32(oy) + r.top, int32(ox) + r.right, int32(oy) + r.bottom})
+	box := copyDesktop(s.virt.pix(), s.virt.stride, s.virt.w, s.virt.h, ox, oy, src, srcPitch, o.w, o.h)
+	if box.right <= box.left || box.bottom <= box.top {
+		return nil, false
 	}
-	return placed, false
+	return []rectI{box}, false
 }
 
 func (s *dxSession) readPointer(o *dxOut, size uint32) {
@@ -440,46 +415,58 @@ func (s *dxSession) readPointer(o *dxOut, size uint32) {
 	s.hotX, s.hotY = int(shape.hotX), int(shape.hotY)
 }
 
-type moveRect struct{ sx, sy, l, t, r, b int32 }
-
-func (s *dxSession) applyMoves(o *dxOut, moves []moveRect) {
-	if s.virt == nil {
-		return
+// copyDesktop writes one monitor's current pixels into the virtual screen.
+// Every byte comes from the new frame, including the part a scroll merely moved.
+func copyDesktop(dst []byte, dstStride, dstW, dstH, ox, oy int, src []byte, srcPitch, sw, sh int) rectI {
+	if sw < 1 || sh < 1 || dstW < 1 || dstH < 1 || len(dst) == 0 || len(src) == 0 {
+		return rectI{}
 	}
-	ox := o.left - int(metric(smXVirtualScreen))
-	oy := o.top - int(metric(smYVirtualScreen))
-	pix := s.virt.pix()
-	for _, m := range moves {
-		dw := int(m.r - m.l)
-		dh := int(m.b - m.t)
-		if dw <= 0 || dh <= 0 || dw > s.virt.w || dh > s.virt.h {
+	x0, y0 := ox, oy
+	x1, y1 := ox+sw, oy+sh
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > dstW {
+		x1 = dstW
+	}
+	if y1 > dstH {
+		y1 = dstH
+	}
+	if x1 <= x0 || y1 <= y0 {
+		return rectI{}
+	}
+	for row := 0; row < sh; row++ {
+		y := oy + row
+		if y < 0 || y >= dstH {
 			continue
 		}
-		tmp := make([]byte, dw*dh*4)
-		for row := 0; row < dh; row++ {
-			sy := oy + int(m.sy) + row
-			if sy < 0 || sy >= s.virt.h {
-				continue
-			}
-			sx := ox + int(m.sx)
-			if sx < 0 || sx+dw > s.virt.w {
-				continue
-			}
-			copy(tmp[row*dw*4:(row+1)*dw*4], pix[sy*s.virt.stride+sx*4:sy*s.virt.stride+(sx+dw)*4])
+		sx := 0
+		dx := ox
+		if dx < 0 {
+			sx = -dx
+			dx = 0
 		}
-		for row := 0; row < dh; row++ {
-			dy := oy + int(m.t) + row
-			if dy < 0 || dy >= s.virt.h {
-				continue
-			}
-			dx := ox + int(m.l)
-			if dx < 0 || dx+dw > s.virt.w {
-				continue
-			}
-			copy(pix[dy*s.virt.stride+dx*4:dy*s.virt.stride+(dx+dw)*4], tmp[row*dw*4:(row+1)*dw*4])
+		if sx >= sw || dx >= dstW {
+			continue
 		}
+		n := sw - sx
+		if dx+n > dstW {
+			n = dstW - dx
+		}
+		from := row*srcPitch + sx*4
+		to := y*dstStride + dx*4
+		if n < 1 || from < 0 || to < 0 || from+n*4 > len(src) || to+n*4 > len(dst) {
+			continue
+		}
+		copy(dst[to:to+n*4], src[from:from+n*4])
 	}
+	return rectI{int32(x0), int32(y0), int32(x1), int32(y1)}
 }
+
+type moveRect struct{ sx, sy, l, t, r, b int32 }
 
 func readDirty(dup uintptr, meta uint32) []rectI {
 	if meta == 0 {
@@ -601,6 +588,166 @@ func newDIB(w, h int) (*dib, error) {
 	return &dib{w: w, h: h, stride: stride, dc: dc, bmp: bmp, old: old, bits: bits}, nil
 }
 
+// noteCursor reports whether the system pointer changed since the last frame.
+func (s *dxSession) noteCursor() bool {
+	if s == nil {
+		return false
+	}
+	info := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
+	ok, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		return false
+	}
+	moved := !s.curSeen || info.Pt.X != s.curX || info.Pt.Y != s.curY || info.HCursor != s.curHandle || info.Flags != s.curFlags
+	s.curSeen = true
+	s.curX, s.curY = info.Pt.X, info.Pt.Y
+	s.curHandle = info.HCursor
+	s.curFlags = info.Flags
+	return moved
+}
+
+// cursorPatch is the exact pixels under the pointer. Putting them back after
+// the encode keeps the pointer from being baked into the next frame.
+type cursorPatch struct {
+	x, y, w, h int
+	pix        []byte
+}
+
+// stampCursor draws the system pointer onto the picture that is about to be
+// encoded. unstampCursor copies those pixels back. Stretching that spot
+// again smears the previous picture into the frame.
+func (s *dxSession) stampCursor() cursorPatch {
+	if s == nil || s.scaled == nil || s.scaled.dc == 0 || s.virt == nil || s.virt.w < 1 || s.virt.h < 1 {
+		return cursorPatch{}
+	}
+	info := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
+	ok, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&info)))
+	showing := ok != 0 && info.Flags&cursorShowing != 0 && info.HCursor != 0
+	if !showing || !BakePointer(PointerMode(), true, arrowCursor(info.HCursor)) {
+		return cursorPatch{}
+	}
+	px := int(info.Pt.X) - int(metric(smXVirtualScreen))
+	py := int(info.Pt.Y) - int(metric(smYVirtualScreen))
+	sx := px * s.scaled.w / s.virt.w
+	sy := py * s.scaled.h / s.virt.h
+	hotX, hotY := s.hotX, s.hotY
+	cw, ch := s.cw, s.ch
+	var icon iconInfo
+	if got, _, _ := procGetIconInfo.Call(info.HCursor, uintptr(unsafe.Pointer(&icon))); got != 0 {
+		if cw < 1 {
+			hotX = int(icon.xHotspot)
+			hotY = int(icon.yHotspot)
+		}
+		iw, ih := iconSize(icon.hbmColor)
+		if iw < 1 {
+			iw, ih = iconSize(icon.hbmMask)
+			if iw > 0 && ih >= iw*2 {
+				ih /= 2
+			}
+		}
+		if iw > cw {
+			cw = iw
+		}
+		if ih > ch {
+			ch = ih
+		}
+		if icon.hbmMask != 0 {
+			procDeleteObject.Call(icon.hbmMask)
+		}
+		if icon.hbmColor != 0 {
+			procDeleteObject.Call(icon.hbmColor)
+		}
+	}
+	dw := scaleCursor(cw, s.scaled.w, s.virt.w)
+	dh := scaleCursor(ch, s.scaled.h, s.virt.h)
+	if dw < 1 {
+		dw = 32
+	}
+	if dh < 1 {
+		dh = 32
+	}
+	hx := scaleCursor(hotX, s.scaled.w, s.virt.w)
+	hy := scaleCursor(hotY, s.scaled.h, s.virt.h)
+	left := sx - hx
+	top := sy - hy
+	patch := savePatch(s.scaled, left-24, top-24, dw+48, dh+48)
+	_, _, _ = procDrawIconEx.Call(s.scaled.dc, coord(int32(left)), coord(int32(top)), info.HCursor, uintptr(dw), uintptr(dh), 0, 0, diNormal)
+	flushGDI()
+	return patch
+}
+
+func flushGDI() {
+	procGdiFlush.Call()
+}
+
+func (s *dxSession) unstampCursor(patch cursorPatch) {
+	restorePatch(s.scaled, patch)
+}
+
+func iconSize(bmp uintptr) (int, int) {
+	if bmp == 0 {
+		return 0, 0
+	}
+	var bm struct {
+		typ        int32
+		width      int32
+		height     int32
+		widthBytes int32
+		planes     uint16
+		bitCount   uint16
+		bits       uintptr
+	}
+	n, _, _ := procGetObject.Call(bmp, unsafe.Sizeof(bm), uintptr(unsafe.Pointer(&bm)))
+	if n == 0 || bm.width < 1 || bm.height < 1 {
+		return 0, 0
+	}
+	return int(bm.width), int(bm.height)
+}
+
+func savePatch(d *dib, x, y, w, h int) cursorPatch {
+	if d == nil || d.bits == nil || w < 1 || h < 1 {
+		return cursorPatch{}
+	}
+	if x < 0 {
+		w += x
+		x = 0
+	}
+	if y < 0 {
+		h += y
+		y = 0
+	}
+	if x >= d.w || y >= d.h {
+		return cursorPatch{}
+	}
+	if x+w > d.w {
+		w = d.w - x
+	}
+	if y+h > d.h {
+		h = d.h - y
+	}
+	if w < 1 || h < 1 {
+		return cursorPatch{}
+	}
+	src := d.pix()
+	pix := make([]byte, h*w*4)
+	for row := 0; row < h; row++ {
+		from := (y+row)*d.stride + x*4
+		copy(pix[row*w*4:(row+1)*w*4], src[from:from+w*4])
+	}
+	return cursorPatch{x: x, y: y, w: w, h: h, pix: pix}
+}
+
+func restorePatch(d *dib, patch cursorPatch) {
+	if d == nil || d.bits == nil || patch.w < 1 || patch.h < 1 || len(patch.pix) < patch.w*patch.h*4 {
+		return
+	}
+	dst := d.pix()
+	for row := 0; row < patch.h; row++ {
+		to := (patch.y+row)*d.stride + patch.x*4
+		copy(dst[to:to+patch.w*4], patch.pix[row*patch.w*4:(row+1)*patch.w*4])
+	}
+}
+
 func (d *dib) pix() []byte {
 	if d == nil || d.bits == nil {
 		return nil
@@ -628,6 +775,9 @@ func stretch(dst *dib, dx, dy, dw, dh int, src *dib, sx, sy, sw, sh int) {
 		return
 	}
 	_, _, _ = procStretch.Call(dst.dc, uintptr(dx), uintptr(dy), uintptr(dw), uintptr(dh), src.dc, uintptr(sx), uintptr(sy), uintptr(sw), uintptr(sh), srcCopy)
+	// The pixels are read on the next line. Without a flush they can still be
+	// the previous picture, which is the trail left behind while scrolling.
+	flushGDI()
 }
 
 // bounds is the desktop rectangle DXGI reported. It can be smaller than the
@@ -731,35 +881,6 @@ func scaleRect(x, y, w, h, srcW, srcH, dstW, dstH int) (int, int, int, int) {
 		y1 = dstH
 	}
 	return x0, y0, x1 - x0, y1 - y0
-}
-
-func mapBox(r rectI, srcW, srcH, dstW, dstH int) (x, y, w, h int) {
-	if srcW < 1 || srcH < 1 {
-		return 0, 0, dstW, dstH
-	}
-	x = int(r.left) * dstW / srcW
-	y = int(r.top) * dstH / srcH
-	rgt := int(r.right) * dstW / srcW
-	btm := int(r.bottom) * dstH / srcH
-	if rgt <= x {
-		rgt = x + 1
-	}
-	if btm <= y {
-		btm = y + 1
-	}
-	if x < 0 {
-		x = 0
-	}
-	if y < 0 {
-		y = 0
-	}
-	if rgt > dstW {
-		rgt = dstW
-	}
-	if btm > dstH {
-		btm = dstH
-	}
-	return x, y, rgt - x, btm - y
 }
 
 func evenSize(srcW, srcH, maxW, maxH int) (int, int) {

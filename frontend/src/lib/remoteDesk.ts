@@ -42,6 +42,8 @@ type RemoteApp = {
   SendRemoteKey?: (code: string, down: boolean, ctrl: boolean, alt: boolean) => Promise<void>;
   SendRemoteSAS?: () => Promise<void> | void;
   SetRemotePicture?: (id: string) => Promise<void>;
+  SetRemoteFPS?: (id: string) => Promise<void>;
+  SetRemotePointer?: (mode: string) => Promise<void>;
   ArmRemoteKeys?: (on: boolean) => Promise<void> | void;
 };
 
@@ -282,6 +284,16 @@ export function armRemoteKeys(on: boolean): void {
 export async function sendRemotePicture(id: string): Promise<void> {
   const app = goApp();
   await app?.SetRemotePicture?.(id);
+}
+
+export async function sendRemoteFPS(id: string): Promise<void> {
+  const app = goApp();
+  await app?.SetRemoteFPS?.(id);
+}
+
+export async function sendRemotePointer(mode: string): Promise<void> {
+  const app = goApp();
+  await app?.SetRemotePointer?.(mode);
 }
 
 export async function sendRemoteSAS(): Promise<void> {

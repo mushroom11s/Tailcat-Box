@@ -2,7 +2,12 @@
 
 package deskcap
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
 
 func TestH264EncoderProducesAKeyframe(t *testing.T) {
 	enc, err := openH264(64, 64, 500_000)
@@ -91,6 +96,119 @@ func TestMotionPictureUsesH264WhenTheDesktopCanBeDuplicated(t *testing.T) {
 			t.Fatalf("frame %d fell back to jpeg", i)
 		}
 	}
+}
+
+func TestScaledPictureKeepsTheDesktopAspect(t *testing.T) {
+	preferPhysicalPixels()
+	Release()
+	t.Cleanup(Release)
+	vw := int(metric(smCXVirtualScreen))
+	vh := int(metric(smCYVirtualScreen))
+	if vw < 2 || vh < 2 {
+		t.Fatal("no desktop")
+	}
+	for _, max := range [][2]int{{2560, 1440}, {1920, 1080}, {1280, 720}, {960, 540}} {
+		Release()
+		var pic Picture
+		var err error
+		for i := 0; i < 6; i++ {
+			pic, err = MotionPicture(max[0], max[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pic.W > 0 && pic.H > 0 && len(pic.Data) > 0 {
+				break
+			}
+		}
+		if live.dx == nil || live.dx.virt == nil || live.dx.scaled == nil {
+			t.Fatalf("%dx%d capture missing", max[0], max[1])
+		}
+		wantW, wantH := evenSize(vw, vh, max[0], max[1])
+		ow, oh := uint32(0), uint32(0)
+		if live.enc != nil {
+			ow, oh, _ = negotiatedSize(live.enc.mft)
+		}
+		t.Logf("cap %dx%d desktop %dx%d picture %dx%d scaled %dx%d codec %s encoder %dx%d desc %d", max[0], max[1], live.dx.virt.w, live.dx.virt.h, pic.W, pic.H, live.dx.scaled.w, live.dx.scaled.h, pic.Codec, ow, oh, len(pic.Desc))
+		if ow > 0 && (int(ow) != pic.W || int(oh) != pic.H) {
+			t.Fatalf("encoder outputs %dx%d but the picture is %dx%d", ow, oh, pic.W, pic.H)
+		}
+		if pic.W != wantW || pic.H != wantH {
+			t.Fatalf("picture %dx%d, want the desktop fitted to %dx%d", pic.W, pic.H, wantW, wantH)
+		}
+		if live.dx.scaled.w*vh != live.dx.scaled.h*vw && abs(live.dx.scaled.w*vh-live.dx.scaled.h*vw) > vh+vw {
+			t.Fatalf("scaled %dx%d does not match desktop %dx%d", live.dx.scaled.w, live.dx.scaled.h, vw, vh)
+		}
+	}
+}
+
+func negotiatedSize(mft uintptr) (uint32, uint32, error) {
+	var mt uintptr
+	hr := call(mft, slotGetOutType, 0, uintptr(unsafe.Pointer(&mt)))
+	if int32(hr) < 0 || mt == 0 {
+		return 0, 0, errSize
+	}
+	defer release(mt)
+	var v uint64
+	hr = call(mt, 8, uintptr(unsafe.Pointer(&mfFrameSize)), uintptr(unsafe.Pointer(&v)))
+	if int32(hr) < 0 {
+		return 0, 0, errSize
+	}
+	return uint32(v >> 32), uint32(v), nil
+}
+
+var errSize = errString("size")
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
+
+func TestSendInputFractionLandsOnTheDesktop(t *testing.T) {
+	preferPhysicalPixels()
+	user := windows.NewLazySystemDLL("user32.dll")
+	getPos := user.NewProc("GetCursorPos")
+	setPos := user.NewProc("SetCursorPos")
+	send := user.NewProc("SendInput")
+	var before struct{ X, Y int32 }
+	_, _, _ = getPos.Call(uintptr(unsafe.Pointer(&before)))
+	defer setPos.Call(uintptr(before.X), uintptr(before.Y))
+	vw := int(metric(smCXVirtualScreen))
+	vh := int(metric(smCYVirtualScreen))
+	vx := int(metric(smXVirtualScreen))
+	vy := int(metric(smYVirtualScreen))
+	frac := 0.25
+	in := mouseProbe{
+		Dx:   int32(frac * 65535),
+		Dy:   int32(frac * 65535),
+		Flag: 0x0001 | 0x8000 | 0x4000,
+	}
+	ret, _, _ := send.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	var after struct{ X, Y int32 }
+	_, _, _ = getPos.Call(uintptr(unsafe.Pointer(&after)))
+	wantX := vx + int(frac*float64(vw))
+	wantY := vy + int(frac*float64(vh))
+	t.Logf("send=%d cursor %d,%d want %d,%d desktop origin %d,%d size %dx%d", ret, after.X, after.Y, wantX, wantY, vx, vy, vw, vh)
+	if abs(int(after.X)-wantX) > 3 || abs(int(after.Y)-wantY) > 3 {
+		t.Fatalf("mouse landed at %d,%d, the picture fraction wants %d,%d", after.X, after.Y, wantX, wantY)
+	}
+}
+
+type mouseProbe struct {
+	Type  uint32
+	Pad   uint32
+	Dx    int32
+	Dy    int32
+	Data  uint32
+	Flag  uint32
+	Time  uint32
+	Pad2  uint32
+	Extra uintptr
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 func TestBitrateKeepsTextSharpWithoutRunningAway(t *testing.T) {

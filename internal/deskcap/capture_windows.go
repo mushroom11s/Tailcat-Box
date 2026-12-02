@@ -17,6 +17,7 @@ var (
 	procReleaseDC              = user32.NewProc("ReleaseDC")
 	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
 	procGetCursorInfo          = user32.NewProc("GetCursorInfo")
+	procLoadCursor             = user32.NewProc("LoadCursorW")
 	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
 	procSelectObject           = gdi32.NewProc("SelectObject")
@@ -213,10 +214,34 @@ func readBitmap(mem, bmp uintptr, w, h int32) (image.Image, error) {
 	return img, nil
 }
 
+func arrowCursor(h uintptr) bool {
+	if h == 0 {
+		return false
+	}
+	stock, _, _ := procLoadCursor.Call(0, 32512) // IDC_ARROW
+	if stock != 0 && h == stock {
+		return true
+	}
+	var icon iconInfo
+	got, _, _ := procGetIconInfo.Call(h, uintptr(unsafe.Pointer(&icon)))
+	if got == 0 {
+		return false
+	}
+	if icon.hbmMask != 0 {
+		procDeleteObject.Call(icon.hbmMask)
+	}
+	if icon.hbmColor != 0 {
+		procDeleteObject.Call(icon.hbmColor)
+	}
+	// The ordinary arrow's tip is the corner. A text beam or a hand is not.
+	return icon.xHotspot <= 3 && icon.yHotspot <= 3
+}
+
 func drawCursor(mem uintptr, originX, originY int32) {
 	info := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
 	ok, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&info)))
-	if ok == 0 || info.Flags&cursorShowing == 0 || info.HCursor == 0 {
+	showing := ok != 0 && info.Flags&cursorShowing != 0 && info.HCursor != 0
+	if !showing || !BakePointer(PointerMode(), true, arrowCursor(info.HCursor)) {
 		return
 	}
 	dx := info.Pt.X - originX

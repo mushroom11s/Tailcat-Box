@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codecFromDesc, parseVideoEvent, placeCursor } from "./remoteVideo";
+import { codecFromDesc, parseVideoEvent, placeCursor, syncLocalCursor } from "./remoteVideo";
 
 describe("remote video", () => {
   it("reads the codec string from the avcC description", () => {
@@ -39,5 +39,21 @@ describe("remote video", () => {
     placeCursor(stage, cursor, 100, 100, { x: 0, y: 0, visible: true, w: 10, h: 12, hx: 1, hy: 2 });
     expect(cursor.style.left).toBe("69px");
     expect(cursor.style.top).toBe("28px");
+  });
+
+  it("keeps the local pointer on the picture", () => {
+    const picture = document.createElement("canvas");
+    const cursor = document.createElement("img");
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+    picture.getBoundingClientRect = () => rect(0, 0, 200, 100);
+    cursor.getBoundingClientRect = () => rect(40, 30, 12, 16);
+    cursor.style.display = "none";
+    syncLocalCursor(picture, cursor);
+    expect(picture.style.cursor).toBe("");
+
+    cursor.style.display = "block";
+    syncLocalCursor(picture, cursor);
+    expect(picture.style.cursor).toBe("");
   });
 });

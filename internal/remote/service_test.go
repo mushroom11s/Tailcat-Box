@@ -438,13 +438,19 @@ func TestVideoPacketCarriesTheEncodedBytes(t *testing.T) {
 }
 
 func TestPaceWaitSpeedsUpWhenTheGrabIsFast(t *testing.T) {
-	if got := paceWait(5 * time.Millisecond); got != 11*time.Millisecond {
+	if got := paceWait(5*time.Millisecond, 0); got != 11*time.Millisecond {
 		t.Fatalf("fast = %s", got)
 	}
-	if got := paceWait(20 * time.Millisecond); got != 13*time.Millisecond {
+	if got := paceWait(20*time.Millisecond, 0); got != 13*time.Millisecond {
 		t.Fatalf("steady = %s", got)
 	}
-	if got := paceWait(40 * time.Millisecond); got != time.Millisecond {
+	if got := paceWait(40*time.Millisecond, 0); got != time.Millisecond {
 		t.Fatalf("slow = %s", got)
+	}
+	if got := paceWait(5*time.Millisecond, 30); got != 28*time.Millisecond {
+		t.Fatalf("30 fps = %s", got)
+	}
+	if got := paceWait(5*time.Millisecond, 15); got != 61*time.Millisecond {
+		t.Fatalf("15 fps = %s", got)
 	}
 }

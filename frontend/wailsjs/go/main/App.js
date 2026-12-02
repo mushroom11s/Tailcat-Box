@@ -326,8 +326,16 @@ export function SetReceiveBetaUpdates(arg1) {
   return window['go']['main']['App']['SetReceiveBetaUpdates'](arg1);
 }
 
+export function SetRemoteFPS(arg1) {
+  return window['go']['main']['App']['SetRemoteFPS'](arg1);
+}
+
 export function SetRemotePicture(arg1) {
   return window['go']['main']['App']['SetRemotePicture'](arg1);
+}
+
+export function SetRemotePointer(arg1) {
+  return window['go']['main']['App']['SetRemotePointer'](arg1);
 }
 
 export function SetRemoteRelay(arg1) {

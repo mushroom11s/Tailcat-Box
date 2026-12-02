@@ -21,6 +21,7 @@ var (
 	procGlobalLock       = clipKernel.NewProc("GlobalLock")
 	procGlobalUnlock     = clipKernel.NewProc("GlobalUnlock")
 	procGlobalFree       = clipKernel.NewProc("GlobalFree")
+	procGlobalSize       = clipKernel.NewProc("GlobalSize")
 )
 
 const cfUnicodeText = 13
@@ -74,12 +75,21 @@ func writeClipboardOS(text string) error {
 }
 
 func openClipboard() bool {
-	for i := 0; i < 8; i++ {
+	return openClipboardFor(8, 5*time.Millisecond)
+}
+
+func openClipboardFor(tries int, pause time.Duration) bool {
+	if tries < 1 {
+		tries = 1
+	}
+	for i := 0; i < tries; i++ {
 		r, _, _ := procOpenClipboard.Call(0)
 		if r != 0 {
 			return true
 		}
-		time.Sleep(5 * time.Millisecond)
+		if i+1 < tries {
+			time.Sleep(pause)
+		}
 	}
 	return false
 }

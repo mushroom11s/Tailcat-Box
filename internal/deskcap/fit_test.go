@@ -6,6 +6,27 @@ import (
 	"testing"
 )
 
+func TestBakePointerKeepsASingleCursor(t *testing.T) {
+	if BakePointer("smart", true, true) {
+		t.Fatal("smart mode drew the ordinary arrow into the picture")
+	}
+	if !BakePointer("smart", true, false) {
+		t.Fatal("smart mode hid a text or custom cursor")
+	}
+	if BakePointer("smart", false, false) {
+		t.Fatal("smart mode invented a cursor while the system cursor was hidden")
+	}
+	if BakePointer("local", true, false) {
+		t.Fatal("local mode still drew the controlled cursor")
+	}
+	if !BakePointer("remote", true, true) || !BakePointer("", true, true) {
+		t.Fatal("the controlled cursor was left out of the picture")
+	}
+	if BakePointer("remote", false, true) {
+		t.Fatal("a hidden cursor was drawn")
+	}
+}
+
 func TestFrameSizeFitsInsideTheBudget(t *testing.T) {
 	w, h := frameSize(3840, 2160, 1920, 1080)
 	if w != 1920 || h != 1080 {

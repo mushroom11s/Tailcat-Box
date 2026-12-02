@@ -197,6 +197,41 @@ describe("remote control", () => {
     expect(within(connect).queryByText("等待对方允许…")).toBeNull();
   });
 
+  it("starts one connection when the connect button is clicked twice", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("tailcat-locale", "zh-CN");
+    let calls = 0;
+    let release: (view: { role: "guest"; state: "waiting"; peer: string }) => void = () => undefined;
+    (window as { go?: unknown }).go = {
+      main: {
+        App: {
+          StartChatRoom: () => Promise.resolve({}),
+          ListKeys: async () => [{ Name: "home", Source: "app", Client: false }],
+          SetUILocale: () => Promise.resolve(),
+          ConnectRemote: () => {
+            calls += 1;
+            return new Promise((resolve) => {
+              release = resolve;
+            });
+          },
+          EndRemote: () => Promise.resolve(),
+        },
+      },
+    };
+    renderPage();
+    const connect = screen.getByRole("region", { name: "连接设备" });
+    await waitFor(() => {
+      expect((within(connect).getByRole("combobox", { name: "选择密钥" }) as HTMLSelectElement).value).toBe("home");
+    });
+    await user.type(within(connect).getByRole("textbox", { name: /设备地址/ }), "tc:home");
+    const button = within(connect).getByRole("button", { name: "连接" });
+    await user.click(button);
+    await user.click(button);
+    expect(calls).toBe(1);
+    release({ role: "guest", state: "waiting", peer: "tc:home" });
+    expect(await within(connect).findByRole("button", { name: "结束" })).toBeTruthy();
+  });
+
   it("asks for a key before connecting", async () => {
     const user = userEvent.setup();
     localStorage.setItem("tailcat-locale", "zh-CN");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { encodeRemoteCode, extractRemoteTarget, isTrusted, parseRemoteCode, trustAddress, untrustAddress } from "./remoteDesk";
-import { nextRemoteQuality, pickRemoteQuality, videoPoint } from "./remoteMedia";
+import { elementPoint, fittedSize, nextRemoteQuality, pickRemoteQuality, videoPoint } from "./remoteMedia";
 
 describe("remote trust", () => {
   it("trusts one address without treating a saved recent address as trusted", () => {
@@ -50,5 +50,24 @@ describe("remote picture coordinates", () => {
     const box = { left: 0, top: 0, width: 200, height: 100 };
     expect(videoPoint(box, 100, 100, 100, 50)).toEqual({ x: 0.5, y: 0.5 });
     expect(videoPoint(box, 100, 100, 10, 50)).toBeNull();
+  });
+
+  it("keeps a 16:10 desktop inside a wider window instead of stretching it to 16:9", () => {
+    const fit = fittedSize(1920, 1040, 1728, 1080);
+    expect(fit?.y).toBe(0);
+    expect(fit?.height).toBe(1040);
+    expect(fit && Math.round(fit.width)).toBe(1664);
+    expect(fit && Math.round(fit.x)).toBe(128);
+    const box = { left: 0, top: 0, width: fit?.width ?? 0, height: fit?.height ?? 0 };
+    expect(videoPoint(box, 1728, 1080, box.width / 2, box.height / 2)).toEqual({ x: 0.5, y: 0.5 });
+    expect(videoPoint(box, 1728, 1080, 0, 0)).toEqual({ x: 0, y: 0 });
+  });
+
+  it("maps a click across the picture element itself when that element is the screen", () => {
+    const box = { left: 40, top: 80, width: 800, height: 500 };
+    expect(elementPoint(box, 40, 80)).toEqual({ x: 0, y: 0 });
+    expect(elementPoint(box, 440, 330)).toEqual({ x: 0.5, y: 0.5 });
+    expect(elementPoint(box, 840, 580)).toEqual({ x: 1, y: 1 });
+    expect(elementPoint(box, 39, 80)).toBeNull();
   });
 });

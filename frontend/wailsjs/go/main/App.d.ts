@@ -170,7 +170,11 @@ export function SetNetworkSettings(arg1:string,arg2:string):Promise<void>;
 
 export function SetReceiveBetaUpdates(arg1:boolean):Promise<main.SystemInfo>;
 
+export function SetRemoteFPS(arg1:string):Promise<void>;
+
 export function SetRemotePicture(arg1:string):Promise<void>;
+
+export function SetRemotePointer(arg1:string):Promise<void>;
 
 export function SetRemoteRelay(arg1:string):Promise<remote.View>;
 

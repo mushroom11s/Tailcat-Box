@@ -11,6 +11,8 @@ export type RemoteCursor = {
   x: number;
   y: number;
   visible: boolean;
+  showing?: boolean;
+  arrow?: boolean;
   w: number;
   h: number;
   hx: number;
@@ -78,6 +80,25 @@ export function parseCursorEvent(raw: string): RemoteCursor | null {
   return body;
 }
 
+/** Arrow used until the host's real cursor bitmap arrives. Tip is the top-left. */
+export const fallbackCursorSrc =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M1 1 L1 13 L4.2 9.6 L7.2 15 L9.2 14 L6.2 8.6 L11 8.6 Z" fill="#fff" stroke="#111" stroke-width="1"/></svg>`,
+  );
+
+function boxOf(node: unknown): HTMLElement | null {
+  if (!node || typeof (node as HTMLElement).getBoundingClientRect !== "function") {
+    return null;
+  }
+  return node as HTMLElement;
+}
+
+/** The OS pointer stays visible. Hiding it left the window with no mouse at all. */
+export function syncLocalCursor(picture: HTMLElement, _cursor: HTMLElement): void {
+  picture.style.cursor = "";
+}
+
 /** Place the host pointer on the letterboxed picture. Hotspot is in screen pixels. */
 export function placeCursor(
   stage: HTMLElement,
@@ -88,27 +109,30 @@ export function placeCursor(
 ): void {
   if (!mark.visible || videoW <= 0 || videoH <= 0) {
     cursor.style.display = "none";
+    syncLocalCursor(stage, cursor);
     return;
   }
   const box = stage.getBoundingClientRect();
   if (box.width <= 0 || box.height <= 0) {
     cursor.style.display = "none";
+    syncLocalCursor(stage, cursor);
     return;
   }
   const scale = Math.min(box.width / videoW, box.height / videoH);
   const dw = videoW * scale;
   const dh = videoH * scale;
-  const parent = cursor.offsetParent instanceof HTMLElement ? cursor.offsetParent : cursor.parentElement;
+  const parent = boxOf(cursor.offsetParent) ?? boxOf(cursor.parentElement);
   const origin = parent && parent !== cursor ? parent.getBoundingClientRect() : { left: 0, top: 0 };
   const ox = box.left - origin.left + (box.width - dw) / 2;
   const oy = box.top - origin.top + (box.height - dh) / 2;
-  const cw = Math.max(1, (mark.w || 16) * scale);
-  const ch = Math.max(1, (mark.h || 16) * scale);
+  const cw = Math.max(8, (mark.w || 16) * scale);
+  const ch = Math.max(8, (mark.h || 16) * scale);
   cursor.style.display = "block";
   cursor.style.width = `${cw}px`;
   cursor.style.height = `${ch}px`;
   cursor.style.left = `${ox + mark.x * dw - (mark.hx || 0) * scale}px`;
   cursor.style.top = `${oy + mark.y * dh - (mark.hy || 0) * scale}px`;
+  syncLocalCursor(stage, cursor);
 }
 
 export function createH264Painter(canvas: HTMLCanvasElement): H264Painter {
@@ -140,13 +164,11 @@ export function createH264Painter(canvas: HTMLCanvasElement): H264Painter {
             vf.close();
             return;
           }
-          if (canvas.width !== vf.displayWidth) {
+          if (canvas.width < 2 || canvas.height < 2) {
             canvas.width = vf.displayWidth;
-          }
-          if (canvas.height !== vf.displayHeight) {
             canvas.height = vf.displayHeight;
           }
-          ctx.drawImage(vf, 0, 0);
+          ctx.drawImage(vf, 0, 0, canvas.width, canvas.height);
           vf.close();
         },
         error: () => {
@@ -174,7 +196,10 @@ export function createH264Painter(canvas: HTMLCanvasElement): H264Painter {
     if ((needKey && !frame.key) || !decoder || decoder.state !== "configured") {
       return;
     }
-    if (!frame.key && decoder.decodeQueueSize > 1) {
+    // A dropped delta is not a spare frame. The next one is decoded against
+    // a picture the decoder never saw, which is the blocky trail while scrolling.
+    if (!frame.key && decoder.decodeQueueSize > 8) {
+      needKey = true;
       return;
     }
     try {

@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"math"
 	"sync"
+	"sync/atomic"
 )
 
 // ErrPermission means the OS will not capture until the user grants screen recording.
@@ -86,11 +87,59 @@ type Picture struct {
 	CursorX       float64
 	CursorY       float64
 	CursorVisible bool
-	CursorW       int
-	CursorH       int
-	CursorHotX    int
-	CursorHotY    int
-	CursorPNG     []byte
+	// CursorShowing is the system cursor's own visibility. A hidden cursor
+	// still has a handle, so CursorVisible alone cannot tell a game from the desktop.
+	CursorShowing bool
+	// CursorArrow is the ordinary pointer. Smart mode leaves that one out of
+	// the picture and lets the controller use its own cursor.
+	CursorArrow bool
+	CursorW     int
+	CursorH     int
+	CursorHotX  int
+	CursorHotY  int
+	CursorPNG   []byte
+}
+
+// pointerMode is empty until a remote session asks for one.
+// Empty and "remote" draw the controlled cursor into the picture.
+var pointerMode atomic.Value
+
+func init() {
+	pointerMode.Store("")
+}
+
+// SetPointerMode chooses which cursor is visible during a remote visit.
+// smart draws only a special controlled cursor. local draws none.
+// Anything else draws the controlled cursor whenever it is showing.
+func SetPointerMode(mode string) {
+	switch mode {
+	case "local", "remote", "smart":
+		pointerMode.Store(mode)
+	default:
+		pointerMode.Store("")
+	}
+}
+
+// PointerMode is the current remote cursor choice. Empty means draw it.
+func PointerMode() string {
+	mode, _ := pointerMode.Load().(string)
+	return mode
+}
+
+// BakePointer reports whether this frame should contain the controlled cursor.
+// The normal arrow stays out in smart mode, so the controller does not see two pointers.
+func BakePointer(mode string, showing, arrow bool) bool {
+	if !showing {
+		return false
+	}
+	switch mode {
+	case "local":
+		return false
+	case "smart":
+		return !arrow
+	default:
+		return true
+	}
 }
 
 // ResetMotion forces the next live frame to be sent even when the

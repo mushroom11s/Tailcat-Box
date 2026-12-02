@@ -44,6 +44,9 @@ type Service struct {
 	inject Injector
 	side   *side
 	events chan adapter.Event
+	// urgent is progress that still has to reach the window after picture
+	// frames have filled the event queue.
+	urgent []adapter.Event
 	// picture is the newest JPEG waiting for the guest window.
 	// pictureHot means a flusher is already delivering it, so a newer
 	// frame replaces the payload instead of lining up behind it.
@@ -115,6 +118,8 @@ type side struct {
 	allowFails int
 	// picture is the guest's capture choice. Empty follows the link.
 	picture string
+	// fps is the guest's frame-rate choice. Zero keeps the adaptive pace.
+	fps int
 	// lastSeen is the last sign that the other computer is still there.
 	lastSeen time.Time
 }
@@ -521,8 +526,8 @@ func (s *Service) sendInput(current *side, in Input) error {
 	return sendOnce(current.room, current.peer, payload)
 }
 
-// HandleKey forwards one key. Ctrl+V or Cmd+V pastes text copied on this
-// computer into the controlled computer when that text is new.
+// HandleKey forwards one key. Ctrl+V or Cmd+V pastes text or files copied
+// on this computer into the controlled computer when that clipboard is new.
 func (s *Service) HandleKey(code string, down, ctrl, alt bool) error {
 	if !down && code == "KeyV" {
 		s.mu.Lock()
@@ -613,6 +618,64 @@ func (s *Service) SetPicture(id string) error {
 		sent = "auto"
 	}
 	return sendOnce(room, peer, map[string]any{"type": "remote-quality", "id": sent})
+}
+
+// SetFPS asks the controlled computer to capture at 15, 30, or 60 frames
+// per second. auto keeps the pace that follows how fast each frame encodes.
+func (s *Service) SetFPS(id string) error {
+	fps, ok := normalizeFPS(id)
+	if !ok {
+		return fmt.Errorf("unknown frame rate")
+	}
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "guest" || current.state != "live" || current.peer == "" || current.room == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("the remote session is not live")
+	}
+	room := current.room
+	peer := current.peer
+	s.mu.Unlock()
+	sent := id
+	if sent == "" || fps == 0 {
+		sent = "auto"
+	}
+	return sendOnce(room, peer, map[string]any{"type": "remote-fps", "fps": sent})
+}
+
+// SetPointer asks the controlled computer which cursor to draw into the picture.
+// smart leaves the ordinary arrow out. remote always draws it. local draws none.
+func (s *Service) SetPointer(mode string) error {
+	switch mode {
+	case "smart", "remote", "local":
+	default:
+		return fmt.Errorf("unknown pointer")
+	}
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "guest" || current.state != "live" || current.peer == "" || current.room == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("the remote session is not live")
+	}
+	room := current.room
+	peer := current.peer
+	s.mu.Unlock()
+	return sendOnce(room, peer, map[string]any{"type": "remote-pointer", "mode": mode})
+}
+
+func normalizeFPS(id string) (int, bool) {
+	switch strings.TrimSpace(id) {
+	case "", "auto":
+		return 0, true
+	case "15":
+		return 15, true
+	case "30":
+		return 30, true
+	case "60":
+		return 60, true
+	default:
+		return 0, false
+	}
 }
 
 func normalizePicture(id string) (string, bool) {
@@ -728,6 +791,8 @@ type cursorPacket struct {
 	x       float64
 	y       float64
 	visible bool
+	showing bool
+	arrow   bool
 	w       int
 	h       int
 	hx      int
@@ -811,6 +876,7 @@ func (s *Service) emitVideo(room adapter.Room, peer string, pkt *videoPacket) {
 func (s *Service) enqueueCursor(pic deskcap.Picture) {
 	pkt := &cursorPacket{
 		x: pic.CursorX, y: pic.CursorY, visible: pic.CursorVisible,
+		showing: pic.CursorShowing, arrow: pic.CursorArrow,
 		w: pic.CursorW, h: pic.CursorH, hx: pic.CursorHotX, hy: pic.CursorHotY,
 	}
 	if len(pic.CursorPNG) > 0 && len(pic.CursorPNG) <= 256_000 {
@@ -864,6 +930,8 @@ func (s *Service) emitCursor(room adapter.Room, peer string, pkt *cursorPacket) 
 		"x":       pkt.x,
 		"y":       pkt.y,
 		"visible": pkt.visible,
+		"showing": pkt.showing,
+		"arrow":   pkt.arrow,
 		"w":       pkt.w,
 		"h":       pkt.h,
 		"hx":      pkt.hx,
@@ -928,6 +996,7 @@ func (s *Service) deskLoop(current *side) {
 		live := current.role == "host" && current.state == "live" && current.peer != "" && current.room != nil
 		path := current.path
 		picture := current.picture
+		rate := current.fps
 		seen := current.lastSeen
 		s.mu.Unlock()
 		if live && !seen.IsZero() && time.Since(seen) > 8*time.Second {
@@ -954,7 +1023,7 @@ func (s *Service) deskLoop(current *side) {
 			if err == nil && pic.CursorOn {
 				s.enqueueCursor(pic)
 			}
-			wait = paceWait(time.Since(started))
+			wait = paceWait(time.Since(started), rate)
 		} else if wasLive {
 			deskcap.Release()
 			if barGen != 0 {
@@ -973,12 +1042,21 @@ func (s *Service) deskLoop(current *side) {
 	}
 }
 
-// paceWait is the pause after a grab. A fast encode runs at 60 fps. A slow
-// one keeps the period near 30 fps instead of adding another full gap.
-func paceWait(elapsed time.Duration) time.Duration {
+// paceWait is the pause after a grab. Auto runs at 60 fps when the encode is
+// fast and near 30 fps when it is not. A chosen rate keeps that period.
+func paceWait(elapsed time.Duration, fps int) time.Duration {
 	target := 33 * time.Millisecond
-	if elapsed < 12*time.Millisecond {
+	switch fps {
+	case 15:
+		target = 66 * time.Millisecond
+	case 30:
+		target = 33 * time.Millisecond
+	case 60:
 		target = 16 * time.Millisecond
+	default:
+		if elapsed < 12*time.Millisecond {
+			target = 16 * time.Millisecond
+		}
 	}
 	wait := target - elapsed
 	if wait < time.Millisecond {
@@ -1246,6 +1324,10 @@ func (s *Service) onFrame(current *side, frame []byte) {
 		s.applyPaste(current, meta)
 	case "remote-quality":
 		s.applyPicture(current, meta)
+	case "remote-fps":
+		s.applyFPS(current, meta)
+	case "remote-pointer":
+		s.applyPointer(current, meta)
 	case "remote-clip":
 		s.applyClip(current, meta)
 	case "remote-clip-file":
@@ -1340,6 +1422,33 @@ func (s *Service) applyPaste(current *side, meta map[string]any) {
 		return
 	}
 	pressPaste(inject, hold)
+}
+
+func (s *Service) applyPointer(current *side, meta map[string]any) {
+	if current.role != "host" || current.state != "live" {
+		return
+	}
+	mode, _ := meta["mode"].(string)
+	switch mode {
+	case "smart", "remote", "local":
+		deskcap.SetPointerMode(mode)
+	}
+}
+
+func (s *Service) applyFPS(current *side, meta map[string]any) {
+	if current.role != "host" || current.state != "live" {
+		return
+	}
+	raw, _ := meta["fps"].(string)
+	fps, ok := normalizeFPS(raw)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	if s.side == current {
+		current.fps = fps
+	}
+	s.mu.Unlock()
 }
 
 func (s *Service) applyPicture(current *side, meta map[string]any) {
@@ -1652,6 +1761,48 @@ func (s *Service) emit(ev adapter.Event) {
 	}
 }
 
+// emitSoon delivers ev even when picture frames have filled the queue.
+// A transfer list that loses the race against the desktop looks frozen.
+func (s *Service) emitSoon(ev adapter.Event) {
+	select {
+	case s.events <- ev:
+		return
+	default:
+	}
+	s.mu.Lock()
+	s.urgent = append(s.urgent, ev)
+	if len(s.urgent) > 32 {
+		s.urgent = append([]adapter.Event(nil), s.urgent[len(s.urgent)-32:]...)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) popUrgent() (adapter.Event, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.urgent) == 0 {
+		return adapter.Event{}, false
+	}
+	ev := s.urgent[0]
+	s.urgent[0] = adapter.Event{}
+	s.urgent = s.urgent[1:]
+	return ev, true
+}
+
+func (s *Service) sendUrgent(current *side) bool {
+	for {
+		ev, ok := s.popUrgent()
+		if !ok {
+			return true
+		}
+		select {
+		case <-current.ctx.Done():
+			return false
+		case s.events <- ev:
+		}
+	}
+}
+
 // emitPicture keeps only the newest JPEG for the guest window.
 // A queue of older pictures is what makes a low ping still feel late.
 func (s *Service) emitPicture(current *side, jpeg string) {
@@ -1686,6 +1837,8 @@ func cursorEventJSON(meta map[string]any, payload []byte) (string, error) {
 		"x":       floatField(meta["x"]),
 		"y":       floatField(meta["y"]),
 		"visible": meta["visible"] == true,
+		"showing": meta["showing"] == true,
+		"arrow":   meta["arrow"] == true,
 		"w":       numberField(meta["w"]),
 		"h":       numberField(meta["h"]),
 		"hx":      numberField(meta["hx"]),
@@ -1749,6 +1902,12 @@ func (s *Service) flushCoalesced(current *side, slot *string, hot *bool, kind st
 			return
 		}
 		s.mu.Unlock()
+		if !s.sendUrgent(current) {
+			s.mu.Lock()
+			*hot = false
+			s.mu.Unlock()
+			return
+		}
 		ev := adapter.Event{SessionID: "remote", Kind: adapter.EventKind(kind), Data: data}
 		select {
 		case <-current.ctx.Done():

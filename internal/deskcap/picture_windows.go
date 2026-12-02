@@ -34,6 +34,7 @@ func Release() {
 	}
 	live.jpeg = false
 	live.ew, live.eh = 0, 0
+	SetPointerMode("")
 }
 
 // MotionPicture grabs with DXGI dirty rectangles and encodes H.264 on the
@@ -65,8 +66,22 @@ func MotionPicture(maxW, maxH int) (Picture, error) {
 	}
 	pic := Picture{W: w, H: h}
 	fillCursor(&pic)
-	if !dirty || len(pix) == 0 {
+	// DXGI never includes the hardware cursor. Older builds drew it into the
+	// JPEG, which is why the pointer was visible. A still desktop does not
+	// mark a dirty rectangle when only the pointer moves, so that move has
+	// to produce a frame too.
+	moved := live.dx.noteCursor()
+	if (!dirty || len(pix) == 0) && !moved {
 		return pic, nil
+	}
+	if len(pix) == 0 {
+		if live.dx.scaled == nil {
+			return pic, nil
+		}
+		pix = live.dx.scaled.pix()
+		stride = live.dx.scaled.stride
+		w, h = live.dx.scaled.w, live.dx.scaled.h
+		pic.W, pic.H = w, h
 	}
 	if live.enc == nil || live.ew != w || live.eh != h {
 		if live.enc != nil {
@@ -87,7 +102,9 @@ func MotionPicture(maxW, maxH int) (Picture, error) {
 		nv12 = make([]byte, w*h*3/2)
 		live.enc.nv12 = nv12
 	}
+	box := live.dx.stampCursor()
 	bgraToNV12(pix, stride, w, h, nv12)
+	live.dx.unstampCursor(box)
 	data, desc, isKey, err := live.enc.encodeNV12(nv12, key)
 	if err != nil || len(data) == 0 {
 		live.enc.close()
@@ -248,7 +265,10 @@ func fillCursor(pic *Picture) {
 		return
 	}
 	pic.CursorOn = true
-	pic.CursorVisible = info.Flags&cursorShowing != 0
+	pic.CursorShowing = info.Flags&cursorShowing != 0
+	pic.CursorArrow = pic.CursorShowing && arrowCursor(info.HCursor)
+	// A hidden system cursor still has a handle. CursorShowing is the real flag.
+	pic.CursorVisible = pic.CursorShowing || info.HCursor != 0
 	pic.CursorX = float64(int(info.Pt.X)-vx) / float64(vw)
 	pic.CursorY = float64(int(info.Pt.Y)-vy) / float64(vh)
 	if live.dx == nil || len(live.dx.png) == 0 {
@@ -258,13 +278,15 @@ func fillCursor(pic *Picture) {
 	pic.CursorH = scaleCursor(live.dx.ch, pic.H, cursorSpaceH())
 	pic.CursorHotX = scaleCursor(live.dx.hotX, pic.W, cursorSpaceW())
 	pic.CursorHotY = scaleCursor(live.dx.hotY, pic.H, cursorSpaceH())
+	// Every update carries the sprite. A position-only packet used to replace
+	// the one that had the bitmap, and the guest then had nothing to draw.
+	pic.CursorPNG = append([]byte(nil), live.dx.png...)
 	sum := uint64(14695981039346656037)
 	for i := 0; i < len(live.dx.png); i += 16 {
 		sum ^= uint64(live.dx.png[i])
 		sum *= 1099511628211
 	}
 	if cursorFresh || sum != lastCursor {
-		pic.CursorPNG = append([]byte(nil), live.dx.png...)
 		lastCursor = sum
 		cursorFresh = false
 	}

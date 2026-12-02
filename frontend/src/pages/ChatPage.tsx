@@ -576,6 +576,7 @@ export default function ChatPage({
   const forceScrollRef = useRef(true);
   const dragRectEl = useRef<HTMLDivElement>(null);
   const bubbleEls = useRef(new Map<string, HTMLElement>());
+  const justDragged = useRef(false);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -696,6 +697,7 @@ export default function ChatPage({
       return;
     }
     const box = log.getBoundingClientRect();
+    justDragged.current = false;
     dragRef.current = {
       pointerId: ev.pointerId,
       startX: ev.clientX,
@@ -739,6 +741,9 @@ export default function ChatPage({
     if (!drag.active) {
       return;
     }
+    // The click that follows pointerup still sees the previous selection.
+    // Ignore it, or the first box is merged back in.
+    justDragged.current = true;
     const left = Math.min(drag.startX, ev.clientX) - drag.originX;
     const top = Math.min(drag.startY, ev.clientY) - drag.originY;
     const width = Math.abs(ev.clientX - drag.startX);
@@ -753,24 +758,21 @@ export default function ChatPage({
       if (msg.direction === "system") {
         continue;
       }
-      const el = bubbleEls.current.get(msg.id);
-      if (!el) {
+      const row = bubbleEls.current.get(msg.id);
+      const bubble = row?.querySelector(".chat-bubble");
+      if (!(bubble instanceof HTMLElement)) {
         continue;
       }
-      const br = el.getBoundingClientRect();
-      const logBox = logRef.current?.getBoundingClientRect();
+      const br = bubble.getBoundingClientRect();
       const rel = {
-        left: logBox ? logBox.left - drag.originX : br.left - drag.originX,
+        left: br.left - drag.originX,
         top: br.top - drag.originY,
-        width: logBox ? logBox.width : br.width,
+        width: br.width,
         height: br.height,
       };
       if (rectsIntersect(local, rel)) {
         hit.add(msg.id);
       }
-    }
-    if (hit.size === 0) {
-      return;
     }
     applySelection(hit);
   }
@@ -1915,6 +1917,11 @@ export default function ChatPage({
                 openCopyMenu(event, link?.textContent || copyTextFor(msg));
               }}
               onClick={(ev) => {
+                if (justDragged.current) {
+                  justDragged.current = false;
+                  ev.preventDefault();
+                  return;
+                }
                 if (!multiSelectActive) {
                   return;
                 }

@@ -2329,16 +2329,18 @@ select.glass-select:disabled {
   background: #000;
 }
 .screen-desk canvas {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: contain;
   background: #000;
-  cursor: none;
 }
 .screen-desk-cursor {
   position: absolute;
   left: 0;
   top: 0;
+  z-index: 2;
   pointer-events: none;
 }
 .screen-desk-fill {
@@ -5783,26 +5785,26 @@ button.remote-history-row {
 }
 
 .remote-connect:not(:has(.remote-stage)) > .remote-form > .field {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  min-height: 72px;
+  min-height: 0;
 }
 
 .remote-connect:not(:has(.remote-stage)) > .remote-form .qr-field {
-  flex: 1 1 auto;
-  align-items: stretch;
-  min-height: 72px;
+  flex: 0 0 auto;
+  align-items: center;
+  min-height: 0;
 }
 
 .remote-connect:not(:has(.remote-stage)) > .remote-form textarea {
-  height: 100%;
+  height: auto;
   min-height: 64px;
   resize: none;
 }
 
 .remote-connect:not(:has(.remote-stage)) > .remote-form > .row {
-  margin-top: auto;
+  margin-top: 0;
 }
 
 .remote-points {
@@ -6714,13 +6716,14 @@ body.scoop-wait * {
 }
 
 .remote-stage {
+  position: relative;
+  z-index: 1;
   width: 100%;
   min-height: 240px;
   max-height: 480px;
   background: #111;
   border-radius: 16px;
   object-fit: contain;
-  cursor: none;
 }
 
 .remote-stage.is-hidden {
