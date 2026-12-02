@@ -27,6 +27,7 @@ var (
 	procSetWindowText   = user32.NewProc("SetWindowTextW")
 	procSetWindowPos    = user32.NewProc("SetWindowPos")
 	procGetSystemMetric = user32.NewProc("GetSystemMetrics")
+	procSystemParams   = user32.NewProc("SystemParametersInfoW")
 	procGetDpi          = user32.NewProc("GetDpiForSystem")
 	procSetTimer        = user32.NewProc("SetTimer")
 	procKillTimer       = user32.NewProc("KillTimer")
@@ -320,15 +321,12 @@ func place(hwnd uintptr) {
 	lay := measureBar(dpi, open, textTitle, textButton)
 	var cur rect
 	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&cur)))
-	x := int(cur.l+cur.r)/2 - int(lay.w)/2
-	y := int(cur.t)
+	areaL, areaT, areaR, areaB := workArea()
+	var x, y int
 	if !placed || cur.r <= cur.l {
-		sw, _, _ := procGetSystemMetric.Call(0)
-		x = (int(sw) - int(lay.w)) / 2
-		y = int(px(dpi, 12))
-		if x < 8 {
-			x = 8
-		}
+		x, y = defaultCorner(areaL, areaT, areaR, areaB, int(lay.w), int(lay.h), int(px(dpi, 12)))
+	} else {
+		x, y = anchorBox(int(cur.l), int(cur.t), int(cur.r), int(cur.b), int(lay.w), int(lay.h), areaL, areaT, areaR, areaB)
 	}
 	ui.mu.Lock()
 	ui.btn = lay.btn
@@ -348,6 +346,17 @@ type barMetrics struct {
 	icon  rect
 	title rect
 	clock rect
+}
+
+func workArea() (l, t, r, b int) {
+	var rc rect
+	procSystemParams.Call(0x0030, 0, uintptr(unsafe.Pointer(&rc)), 0)
+	if rc.r > rc.l && rc.b > rc.t {
+		return int(rc.l), int(rc.t), int(rc.r), int(rc.b)
+	}
+	sw, _, _ := procGetSystemMetric.Call(0)
+	sh, _, _ := procGetSystemMetric.Call(1)
+	return 0, 0, int(sw), int(sh)
 }
 
 func windowDPI(hwnd uintptr) int {
@@ -484,6 +493,7 @@ func onBar(hwnd, msg, wParam, lParam uintptr) uintptr {
 		ui.mu.Lock()
 		ui.open = false
 		ui.tracking = false
+		ui.placed = false
 		ui.mu.Unlock()
 		place(hwnd)
 		procSetTimer.Call(hwnd, 1, 1000, 0)

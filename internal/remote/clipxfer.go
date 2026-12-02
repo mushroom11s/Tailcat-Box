@@ -71,7 +71,7 @@ func clipSig(files []clipFile) string {
 }
 
 func (s *Service) watchHostClipboard(current *side) {
-	var lastText, lastSig string
+	var lastText string
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -85,17 +85,12 @@ func (s *Service) watchHostClipboard(current *side) {
 			s.mu.Unlock()
 			return
 		}
-		ownText, ownFiles := s.ownText, s.ownFiles
+		ownText := s.ownText
 		room, peer := current.room, current.peer
 		s.mu.Unlock()
-		files, _ := readClipboardFiles()
-		sig := clipSig(files)
-		if sig != "" && sig != lastSig && sig != ownFiles {
-			lastSig = sig
-			s.mu.Lock()
-			s.ownFiles = sig
-			s.mu.Unlock()
-			s.sendClipboardFiles(files, false)
+		// Copying a file is not a transfer. The controlling computer sends
+		// files when it pastes into the remote window.
+		if files, _ := readClipboardFiles(); len(files) > 0 {
 			continue
 		}
 		text, err := readClipboardText()

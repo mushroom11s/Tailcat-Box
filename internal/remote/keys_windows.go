@@ -41,6 +41,9 @@ var (
 	keyOn          bool
 	keySend        keyHandler
 	keyQueue       = make(chan keyEv, 256)
+	modMu          sync.Mutex
+	modCtrl        bool
+	modAlt         bool
 	keyUser        = windows.NewLazySystemDLL("user32.dll")
 	procSetHook    = keyUser.NewProc("SetWindowsHookExW")
 	procNext       = keyUser.NewProc("CallNextHookEx")
@@ -119,22 +122,52 @@ func keyLoop() {
 }
 
 func keyProc(nCode, wParam, lParam uintptr) uintptr {
-	if int32(nCode) >= 0 && keysArmed() && foregroundIsOurs() {
+	if int32(nCode) >= 0 {
 		info := (*kbdLL)(unsafe.Pointer(lParam))
 		if info.flags&llkhfInjected == 0 {
-			if code, ok := codeFromVK(uint16(info.vk), info.flags); ok {
-				down := wParam == wmKeyDown || wParam == wmSysKeyDown
-				ev := keyEv{code: code, down: down, ctrl: asyncDown(0x11), alt: asyncDown(0x12)}
-				select {
-				case keyQueue <- ev:
-					return 1
-				default:
+			down := wParam == wmKeyDown || wParam == wmSysKeyDown
+			noteMod(uint16(info.vk), down)
+			if keysArmed() && foregroundIsOurs() {
+				if code, ok := codeFromVK(uint16(info.vk), info.flags); ok {
+					ctrl, alt := chordDown()
+					ev := keyEv{code: code, down: down, ctrl: ctrl, alt: alt}
+					select {
+					case keyQueue <- ev:
+						return 1
+					default:
+					}
 				}
 			}
 		}
 	}
 	next, _, _ := procNext.Call(0, uintptr(nCode), wParam, lParam)
 	return next
+}
+
+func noteMod(vk uint16, down bool) {
+	switch vk {
+	case 0x11, 0xA2, 0xA3: // Ctrl, Left Ctrl, Right Ctrl
+		modMu.Lock()
+		modCtrl = down
+		modMu.Unlock()
+	case 0x12, 0xA4, 0xA5: // Alt, Left Alt, Right Alt
+		modMu.Lock()
+		modAlt = down
+		modMu.Unlock()
+	}
+}
+
+func chordDown() (ctrl, alt bool) {
+	modMu.Lock()
+	ctrl, alt = modCtrl, modAlt
+	modMu.Unlock()
+	if asyncDown(0x11) || asyncDown(0xA2) || asyncDown(0xA3) {
+		ctrl = true
+	}
+	if asyncDown(0x12) || asyncDown(0xA4) || asyncDown(0xA5) {
+		alt = true
+	}
+	return ctrl, alt
 }
 
 func keysArmed() bool {
