@@ -28,7 +28,8 @@ const (
 	mouseAbsolute  = 0x8000
 	mouseVirtual   = 0x4000
 
-	keyUp = 0x0002
+	keyUp       = 0x0002
+	keyExtended = 0x0001
 )
 
 type mouseInput struct {
@@ -101,8 +102,11 @@ func (windowsInjector) Key(code string, down bool) error {
 		return nil
 	}
 	flag := uint32(0)
+	if extendedKey(code) {
+		flag |= keyExtended
+	}
 	if !down {
-		flag = keyUp
+		flag |= keyUp
 	}
 	in := keyInput{Type: inputKeyboard, Vk: keys.win, Flag: flag}
 	return send(unsafe.Pointer(&in), unsafe.Sizeof(in))

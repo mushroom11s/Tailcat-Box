@@ -87,6 +87,28 @@ export function resolveDial(
   return dialTarget(lists, clean);
 }
 
+/**
+ * Trust skips the allow prompt when that computer connects here.
+ * A computer this one has only controlled cannot dial back, so trust does nothing.
+ * A computer that has connected here still can, even if it was also controlled.
+ */
+export function deviceCanBeTrusted(
+  address: string,
+  visitors: { address: string }[],
+  controlled: { address: string }[],
+  history: { address: string; dir: "in" | "out" }[],
+): boolean {
+  const clean = address.trim();
+  const cameHere =
+    visitors.some((item) => item.address === clean) || history.some((item) => item.address === clean && item.dir === "in");
+  if (cameHere) {
+    return true;
+  }
+  const controlledThere =
+    controlled.some((item) => item.address === clean) || history.some((item) => item.address === clean && item.dir === "out");
+  return !controlledThere;
+}
+
 export function forgetDevice(list: RemoteDevice[], address: string): RemoteDevice[] {
   return list.filter((item) => item.address !== address);
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dialTarget, rememberDevice, resolveDial } from "./remoteDevices";
+import { deviceCanBeTrusted, dialTarget, rememberDevice, resolveDial } from "./remoteDevices";
 
 describe("remote reconnect", () => {
   it("dials the saved connection code instead of the bare address", () => {
@@ -15,6 +15,13 @@ describe("remote reconnect", () => {
     const stale = rememberDevice([], "tc:host", 1, "", "rc1.old");
     expect(resolveDial("tc:host", stale, { "tc:host": code })).toBe(code);
     expect(resolveDial(code, stale, {})).toBe(code);
+  });
+
+  it("offers trust only when that computer can connect here", () => {
+    expect(deviceCanBeTrusted("tc:played", [], [{ address: "tc:played" }], [])).toBe(false);
+    expect(deviceCanBeTrusted("tc:played", [], [], [{ address: "tc:played", dir: "out" }])).toBe(false);
+    expect(deviceCanBeTrusted("tc:came", [{ address: "tc:came" }], [{ address: "tc:came" }], [])).toBe(true);
+    expect(deviceCanBeTrusted("tc:saved", [], [], [])).toBe(true);
   });
 
   it("prefers the newer saved code", () => {

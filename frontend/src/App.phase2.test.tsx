@@ -201,6 +201,30 @@ describe("phase 2 files and burn", () => {
     );
     expect(container.querySelectorAll(".chat-msg.in .chat-avatar")).toHaveLength(1);
     expect(container.querySelector(".chat-msg.out .chat-avatar")).toBeNull();
+    expect(container.querySelector(".chat-msg.in .chat-file-ring")).toBeTruthy();
+    expect(container.querySelector(".chat-msg.out .chat-file-ring")).toBeTruthy();
+  });
+
+  it("spins around an incoming file that has not started yet", () => {
+    const { container } = render(
+      <LocaleProvider>
+        <ChatPage
+          address="tc:room"
+          peer="tc:peer"
+          messages={[]}
+          transfers={[
+            { id: "in-1", offset: 0, size: 40, mode: "resume", status: "meta", name: "shot.png", dir: "in" },
+            { id: "out-1", offset: 0, size: 40, mode: "resume", status: "meta", name: "mine.png", dir: "out" },
+          ]}
+          roomError=""
+          onConnect={vi.fn()}
+          onSend={vi.fn()}
+          onRetry={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+    expect(container.querySelector(".chat-msg.in .chat-file-ring.is-waiting")).toBeTruthy();
+    expect(container.querySelector(".chat-msg.out .chat-file-ring")).toBeNull();
   });
 
   it("shows the save warning on a burned file", async () => {

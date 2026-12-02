@@ -457,6 +457,19 @@ textarea {
   min-width: 0;
 }
 
+.nav-room-rename {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  box-sizing: border-box;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--inset-bg);
+  color: var(--text);
+  padding: 0 50px 0 10px;
+  font: inherit;
+}
+
 .nav-room-row .nav-btn.nav-child {
   width: 100%;
   min-width: 0;
@@ -2100,6 +2113,38 @@ select.glass-select:disabled {
   margin: 0;
 }
 
+.chat-history-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.chat-history-tabs button {
+  appearance: none;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--faint);
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat-history-tabs button.on {
+  background: var(--inset-bg);
+  color: var(--text);
+  font-weight: 650;
+}
+
+.chat-history-day h4 {
+  margin: 8px 0 0;
+  color: var(--faint);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .chat-history-query {
   width: 100%;
   border: 1px solid var(--hairline);
@@ -2278,6 +2323,31 @@ select.glass-select:disabled {
 .media-frame video {
   display: block;
 }
+.screen-desk {
+  position: absolute;
+  inset: 0;
+  background: #000;
+}
+.screen-desk canvas {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+.screen-desk-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.screen-desk-fill {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
 .media-expand {
   position: absolute;
   top: 6px;
@@ -2362,6 +2432,10 @@ select.glass-select:disabled {
 .screen-popout-body.scroll {
   display: block;
   overflow: auto;
+}
+.screen-popout-body .screen-desk-fill {
+  position: absolute;
+  inset: 0;
 }
 .screen-popout-body.scale video {
   width: 100%;
@@ -5711,26 +5785,26 @@ button.remote-history-row {
 }
 
 .remote-connect:not(:has(.remote-stage)) > .remote-form > .field {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  min-height: 72px;
+  min-height: 0;
 }
 
 .remote-connect:not(:has(.remote-stage)) > .remote-form .qr-field {
-  flex: 1 1 auto;
-  align-items: stretch;
-  min-height: 72px;
+  flex: 0 0 auto;
+  align-items: center;
+  min-height: 0;
 }
 
 .remote-connect:not(:has(.remote-stage)) > .remote-form textarea {
-  height: 100%;
+  height: auto;
   min-height: 64px;
   resize: none;
 }
 
 .remote-connect:not(:has(.remote-stage)) > .remote-form > .row {
-  margin-top: auto;
+  margin-top: 0;
 }
 
 .remote-points {
@@ -6624,13 +6698,45 @@ body.scoop-wait * {
   z-index: 0;
 }
 
+.remote-picture {
+  position: relative;
+  width: 100%;
+}
+
+.remote-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.remote-clock {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
 .remote-stage {
+  position: relative;
+  z-index: 1;
   width: 100%;
   min-height: 240px;
   max-height: 480px;
   background: #111;
   border-radius: 16px;
   object-fit: contain;
+}
+
+.remote-stage.is-hidden {
+  display: none;
+}
+
+.remote-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 2;
+  display: none;
 }
 
 @media (max-width: 860px) {

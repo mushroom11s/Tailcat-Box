@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type WheelEvent } from "react";
 import LoadingCat from "../components/LoadingCat";
 import catGif from "../assets/loading-cat.gif";
 import HelpTip, { HeadingHelp } from "../components/HelpTip";
@@ -19,8 +19,14 @@ import {
   isTrusted,
   parseRemoteCode,
   readTrust,
+  armRemoteKeys,
   sendRemoteInput,
+  sendRemoteKey,
   sendRemotePing,
+  sendRemoteSAS,
+  sendRemotePicture,
+  sendRemoteFPS,
+  sendRemotePointer,
   remoteStatus,
   sendRemoteSignal,
   setRemoteRelay,
@@ -32,8 +38,9 @@ import {
   type RemoteInput,
   type RemoteView,
 } from "../lib/remoteDesk";
-import { createRemoteMedia, videoPoint, type RemoteMedia, type RemoteQuality } from "../lib/remoteMedia";
-import { openRemoteSessionWindow, type RemoteSessionWindow } from "../lib/remoteSessionWindow";
+import { createRemoteMedia, elementPoint, fittedSize, videoPoint, type RemoteMedia, type RemoteQuality } from "../lib/remoteMedia";
+import { openRemoteSessionWindow, formatRemoteClock, paintLatestFrame, type RemoteSessionWindow, type RemoteTransfer } from "../lib/remoteSessionWindow";
+import { createH264Painter, parseCursorEvent, parseVideoEvent, type H264Painter, type RemoteCursor, type RemoteVideoFrame } from "../lib/remoteVideo";
 import { copyQrImage } from "../lib/copyQrImage";
 import { encodeQrDataURL, shareableAddress } from "../lib/qr";
 import {
@@ -41,6 +48,7 @@ import {
   HISTORY_PAGE,
   MINE_PAGE,
   connectionCode,
+  deviceCanBeTrusted,
   forgetDevice,
   resolveDial,
   pushHistory,
@@ -163,18 +171,33 @@ export default function RemotePage({
   const [dialNeed, setDialNeed] = useState(false);
   const [keyDraft, setKeyDraft] = useState("");
   const [deskOpen, setDeskOpen] = useState(false);
+  const [clock, setClock] = useState("00:00:00");
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [quality, setQuality] = useState<RemoteQuality | null>(null);
   const [latency, setLatency] = useState<number | null>(null);
   const pingAt = useRef(new Map<string, number>());
-  const [frame, setFrame] = useState("");
+  const [hasFrame, setHasFrame] = useState(false);
+  const [pictureKind, setPictureKind] = useState<"jpeg" | "h264">("jpeg");
   const frameRef = useRef("");
+  const kindRef = useRef<"jpeg" | "h264">("jpeg");
+  const pendingVideo = useRef<RemoteVideoFrame | null>(null);
+  const pendingCursor = useRef<RemoteCursor | null>(null);
+  const lastPng = useRef("");
+  const painterRef = useRef<H264Painter | null>(null);
+  const paintPendingRef = useRef<() => void>(() => undefined);
+  const stagePaint = useRef({ busy: false, pending: "" });
   const videoRef = useRef<HTMLVideoElement>(null);
+  const stageRef = useRef<HTMLImageElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const cursorRef = useRef<HTMLImageElement>(null);
   const mediaRef = useRef<RemoteMedia | null>(null);
   const deskRef = useRef<RemoteSessionWindow | null>(null);
+  const transferRef = useRef(new Map<string, RemoteTransfer>());
   const shared = useRef(false);
   const hostGen = useRef(0);
   const hostIntent = useRef<"on" | "off">("off");
+  const dialing = useRef(false);
+  const dialAt = useRef(0);
   const qrTicket = useRef(0);
   const moveAt = useRef(0);
   const codes = useRef<Record<string, string>>({});
@@ -275,8 +298,53 @@ export default function RemotePage({
       if (ev.Kind === "remote-frame" && ev.Data) {
         const url = `data:image/jpeg;base64,${ev.Data}`;
         frameRef.current = url;
-        setFrame(url);
+        kindRef.current = "jpeg";
+        pendingVideo.current = null;
         deskRef.current?.setFrame(url);
+        const stage = stageRef.current;
+        if (stage) {
+          paintLatestFrame(stage, url, stagePaint.current);
+        }
+        // The same true value does not render again. Keeping the bytes in
+        // React state would reset the picture on every status update.
+        setPictureKind("jpeg");
+        setHasFrame(true);
+        return;
+      }
+      if (ev.Kind === "remote-video" && ev.Data) {
+        const packet = parseVideoEvent(ev.Data);
+        if (!packet) {
+          return;
+        }
+        pendingVideo.current = packet;
+        frameRef.current = "";
+        kindRef.current = "h264";
+        deskRef.current?.setVideo(packet);
+        setPictureKind("h264");
+        setHasFrame(true);
+        paintPendingRef.current();
+        return;
+      }
+      if (ev.Kind === "remote-transfer" && ev.Data) {
+        try {
+          const item = JSON.parse(ev.Data) as RemoteTransfer;
+          if (item?.id) {
+            transferRef.current.set(item.id, item);
+            deskRef.current?.setTransfers([...transferRef.current.values()]);
+          }
+        } catch {
+          // A bad progress frame is ignored.
+        }
+        return;
+      }
+      if (ev.Kind === "remote-cursor" && ev.Data) {
+        const mark = parseCursorEvent(ev.Data);
+        if (!mark) {
+          return;
+        }
+        pendingCursor.current = mark;
+        deskRef.current?.setCursor(mark);
+        paintPendingRef.current();
         return;
       }
       if (ev.Kind === "remote-signal" && ev.Data) {
@@ -305,7 +373,14 @@ export default function RemotePage({
       void sendRemotePing(id);
     };
     send();
-    const timer = window.setInterval(send, 2000);
+    const timer = window.setInterval(() => {
+      const stale = [...pingAt.current.values()].some((at) => Date.now() - at > 6000);
+      if (stale) {
+        stopGuest();
+        return;
+      }
+      send();
+    }, 2000);
     return () => window.clearInterval(timer);
   }, [view.role, view.state]);
 
@@ -313,12 +388,99 @@ export default function RemotePage({
     if (view.role === "guest" && view.state === "live") {
       return;
     }
-    if (!frameRef.current) {
+    if (!frameRef.current && !hasFrame) {
       return;
     }
     frameRef.current = "";
-    setFrame("");
-  }, [view.role, view.state]);
+    kindRef.current = "jpeg";
+    pendingVideo.current = null;
+    pendingCursor.current = null;
+    lastPng.current = "";
+    painterRef.current?.close();
+    painterRef.current = null;
+    const stage = stageRef.current;
+    if (stage) {
+      paintLatestFrame(stage, "", stagePaint.current);
+    }
+    setPictureKind("jpeg");
+    setHasFrame(false);
+  }, [hasFrame, view.role, view.state]);
+
+  paintPendingRef.current = () => {
+    const layoutShown = (shown: HTMLCanvasElement | HTMLImageElement | null) => {
+      if (!shown?.parentElement) {
+        return;
+      }
+      const videoW = shown instanceof HTMLCanvasElement ? shown.width : shown.naturalWidth;
+      const videoH = shown instanceof HTMLCanvasElement ? shown.height : shown.naturalHeight;
+      const fit = fittedSize(shown.parentElement.clientWidth, 480, videoW, videoH);
+      if (!fit) {
+        return;
+      }
+      shown.style.width = `${fit.width}px`;
+      shown.style.height = `${fit.height}px`;
+      shown.style.marginLeft = `${fit.x}px`;
+      shown.style.maxHeight = "none";
+      shown.style.minHeight = "0";
+      shown.style.objectFit = "fill";
+    };
+    if (kindRef.current === "h264") {
+      const canvas = canvasRef.current;
+      const packet = pendingVideo.current;
+      if (canvas && packet) {
+        let current = painterRef.current;
+        if (!current || current.canvas !== canvas) {
+          current?.close();
+          current = createH264Painter(canvas);
+          painterRef.current = current;
+        }
+        current.paint(packet);
+      }
+      if (cursorRef.current) {
+        cursorRef.current.style.display = "none";
+      }
+      if (canvas) {
+        canvas.style.cursor = "";
+      }
+      layoutShown(canvas);
+      return;
+    }
+    const stage = stageRef.current;
+    const url = frameRef.current;
+    if (stage && url) {
+      paintLatestFrame(stage, url, stagePaint.current);
+    }
+    if (cursorRef.current) {
+      cursorRef.current.style.display = "none";
+    }
+    if (stage) {
+      stage.style.cursor = "";
+    }
+    if (canvasRef.current) {
+      canvasRef.current.style.cursor = "";
+    }
+    layoutShown(stage);
+  };
+
+  useLayoutEffect(() => {
+    paintPendingRef.current();
+  });
+
+  useEffect(() => {
+    const onResize = () => paintPendingRef.current();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    const img = stageRef.current;
+    if (!img) {
+      return;
+    }
+    const onLoad = () => paintPendingRef.current();
+    img.addEventListener("load", onLoad);
+    return () => img.removeEventListener("load", onLoad);
+  }, [deskOpen, hasFrame, view.role, view.state]);
 
   useEffect(() => {
     const node = videoRef.current;
@@ -402,6 +564,7 @@ export default function RemotePage({
   useEffect(() => {
     const liveGuest = view.role === "guest" && view.state === "live";
     if (!liveGuest) {
+      armRemoteKeys(false);
       popupGaveUp.current = false;
       deskRef.current?.close();
       deskRef.current = null;
@@ -417,7 +580,15 @@ export default function RemotePage({
     if (deskRef.current) {
       deskRef.current.setStream(stream);
       deskRef.current.setLink(link);
-      deskRef.current.setFrame(frameRef.current);
+      if (kindRef.current === "h264" && pendingVideo.current) {
+        deskRef.current.setVideo(pendingVideo.current);
+      } else {
+        deskRef.current.setFrame(frameRef.current);
+      }
+      if (pendingCursor.current) {
+        deskRef.current.setCursor(pendingCursor.current);
+      }
+      deskRef.current.setTransfers([...transferRef.current.values()]);
       return;
     }
     if (popupGaveUp.current) {
@@ -433,7 +604,49 @@ export default function RemotePage({
       actualLabel: t("remoteActual"),
       fullscreenLabel: t("remoteFullscreen"),
       exitFullscreenLabel: t("remoteExitFullscreen"),
-      endLabel: t("remoteEnd"),
+      endLabel: t("remoteLeave"),
+      centerLabel: t("remoteCenter"),
+      clockLabel: t("remoteClock"),
+      sasLabel: t("remoteSAS"),
+      pictureLabel: t("remoteMenuPicture"),
+      pictureAuto: t("remotePictureAuto"),
+      picture540: t("remotePicture540"),
+      picture720: t("remotePicture720"),
+      picture1080: t("remotePicture1080"),
+      picture1440: t("remotePicture1440"),
+      fpsLabel: t("remoteMenuFps"),
+      fpsAuto: t("remoteFpsAuto"),
+      fps60: t("remoteFps60"),
+      fps30: t("remoteFps30"),
+      fps15: t("remoteFps15"),
+      onRate: (id) => {
+        void sendRemoteFPS(id).catch(() => undefined);
+      },
+      transferLabel: t("remoteTransfers"),
+      transferEmpty: t("remoteTransferEmpty"),
+      transferIn: t("remoteTransferIn"),
+      transferOut: t("remoteTransferOut"),
+      onPicture: (id) => {
+        void sendRemotePicture(id).catch(() => undefined);
+      },
+      mouseLabel: t("remoteMouseMode"),
+      mouseSmart: t("remoteMouseSmart"),
+      mouseRemote: t("remoteMouseRemote"),
+      mouseLocal: t("remoteMouseLocal"),
+      onPointer: (mode) => {
+        void sendRemotePointer(mode).catch(() => undefined);
+      },
+      windowLabel: t("remoteMenuWindow"),
+      securityLabel: t("remoteMenuSecurity"),
+      inputLabel: t("remoteMenuInput"),
+      moreLabel: t("remoteMenuMore"),
+      autoHideLabel: t("remoteAutoHide"),
+      hideDockLabel: t("remoteHideDock"),
+      sendKeysLabel: t("remoteSendKeys"),
+      networkLabel: t("remoteShowNetwork"),
+      onSAS: () => {
+        void sendRemoteSAS().catch(() => undefined);
+      },
       onInput: (input) => {
         void sendRemoteInput(input).catch(() => undefined);
       },
@@ -441,12 +654,9 @@ export default function RemotePage({
         stopGuest();
       },
       onClosed: () => {
-        // The picture stays on this page. Closing the popup must not drop the visit;
-        // a popup WebView2 tears down by itself was ending the session and the next
-        // dial was then refused.
         deskRef.current = null;
-        popupGaveUp.current = true;
         setDeskOpen(false);
+        stopGuest();
       },
       onFailed: () => {
         deskRef.current = null;
@@ -460,12 +670,32 @@ export default function RemotePage({
       return;
     }
     deskRef.current = opened;
-    opened.setFrame(frameRef.current);
+    opened.setTransfers([...transferRef.current.values()]);
+    if (kindRef.current === "h264" && pendingVideo.current) {
+      opened.setVideo(pendingVideo.current);
+    } else {
+      opened.setFrame(frameRef.current);
+    }
+    if (pendingCursor.current) {
+      opened.setCursor(pendingCursor.current);
+    }
     setDeskOpen(true);
   }, [latency, quality, stream, t, view.peer, view.peerPath, view.role, view.state]);
 
   useEffect(() => {
+    const closeRemote = () => {
+      if (!deskRef.current) {
+        return;
+      }
+      popupGaveUp.current = true;
+      deskRef.current.close();
+    };
+    window.addEventListener("pagehide", closeRemote);
+    const runtime = (window as { runtime?: { EventsOn?: (name: string, cb: () => void) => () => void } }).runtime;
+    const off = runtime?.EventsOn?.("tailcat:app-hide", closeRemote);
     return () => {
+      window.removeEventListener("pagehide", closeRemote);
+      off?.();
       deskRef.current?.close();
       deskRef.current = null;
     };
@@ -532,7 +762,7 @@ export default function RemotePage({
   }, [view.peer, view.peerOS, view.role, view.state]);
 
   function targetFor(value: string): string {
-    return resolveDial(value, [...controlled, ...mine, ...history], codes.current);
+    return resolveDial(value, [...visitors, ...controlled, ...mine, ...history], codes.current);
   }
 
   function openDevice(value: string): void {
@@ -654,12 +884,31 @@ export default function RemotePage({
       }
     }
     keep(target);
+    await dial(target);
+  }
+
+  function claimDial(): boolean {
+    const now = Date.now();
+    if (dialing.current || now - dialAt.current < 1000) {
+      return false;
+    }
+    dialAt.current = now;
+    dialing.current = true;
+    return true;
+  }
+
+  async function dial(target: string): Promise<void> {
+    if (!claimDial()) {
+      return;
+    }
     try {
       onHoldKey?.(dialKey);
       setView(await connectRemote(target, dialKey));
     } catch (err) {
       onHoldKey?.("");
       showError(err);
+    } finally {
+      dialing.current = false;
     }
   }
 
@@ -771,24 +1020,18 @@ export default function RemotePage({
       return;
     }
     setDialNeed(false);
-    const dial = targetFor(raw);
-    const parsed = parseRemoteCode(dial);
+    const target = targetFor(raw);
+    const parsed = parseRemoteCode(target);
     if (parsed) {
-      const code = connectionCode(dial);
+      const code = connectionCode(target);
       if (code) {
         codes.current[shareableAddress(parsed.addr)] = code;
       }
     }
-    setAddress(dial);
+    setAddress(target);
     setError("");
-    keep(dial);
-    try {
-      onHoldKey?.(dialKey);
-      setView(await connectRemote(dial, dialKey));
-    } catch (err) {
-      onHoldKey?.("");
-      showError(err);
-    }
+    keep(target);
+    await dial(target);
   }
 
   async function makeKey(): Promise<void> {
@@ -849,6 +1092,11 @@ export default function RemotePage({
     },
   );
 
+  function pressKey(event: ReactKeyboardEvent<HTMLElement>, down: boolean): void {
+    event.preventDefault();
+    void sendRemoteKey(event.code, down, event.ctrlKey || event.metaKey, event.altKey);
+  }
+
   function sendInput(input: RemoteInput): void {
     if (view.role !== "guest" || view.state !== "live") {
       return;
@@ -856,24 +1104,21 @@ export default function RemotePage({
     void sendRemoteInput(input).catch(() => undefined);
   }
 
-  function pointer(event: ReactPointerEvent<HTMLVideoElement | HTMLImageElement>, kind: "move" | "down" | "up"): void {
+  function pointer(event: ReactPointerEvent<HTMLVideoElement | HTMLImageElement | HTMLCanvasElement>, kind: "move" | "down" | "up"): void {
     if (kind === "move") {
       const now = Date.now();
-      if (now - moveAt.current < 30) {
+      if (now - moveAt.current < 16) {
         return;
       }
       moveAt.current = now;
     }
     const node = event.currentTarget;
-    const width = node instanceof HTMLVideoElement ? node.videoWidth : node.naturalWidth;
-    const height = node instanceof HTMLVideoElement ? node.videoHeight : node.naturalHeight;
-    const point = videoPoint(
-      node.getBoundingClientRect(),
-      width,
-      height,
-      event.clientX,
-      event.clientY,
-    );
+    const width = node instanceof HTMLVideoElement ? node.videoWidth : node instanceof HTMLCanvasElement ? node.width : node.naturalWidth;
+    const height = node instanceof HTMLVideoElement ? node.videoHeight : node instanceof HTMLCanvasElement ? node.height : node.naturalHeight;
+    const box = node.getBoundingClientRect();
+    const point = node.style.objectFit === "fill"
+      ? elementPoint(box, event.clientX, event.clientY)
+      : videoPoint(box, width, height, event.clientX, event.clientY);
     if (!point) {
       return;
     }
@@ -886,13 +1131,27 @@ export default function RemotePage({
     sendInput({ kind, button });
   }
 
-  function wheel(event: WheelEvent<HTMLVideoElement | HTMLImageElement>): void {
+  function wheel(event: WheelEvent<HTMLVideoElement | HTMLImageElement | HTMLCanvasElement>): void {
     event.preventDefault();
+    pointer(event as unknown as ReactPointerEvent<HTMLVideoElement | HTMLImageElement | HTMLCanvasElement>, "move");
     const dy = event.deltaY > 0 ? 1 : event.deltaY < 0 ? -1 : 0;
     if (dy) {
       sendInput({ kind: "wheel", dy });
     }
   }
+
+  useEffect(() => {
+    const guestLive = view.role === "guest" && view.state === "live";
+    if (!guestLive) {
+      setClock("00:00:00");
+      return;
+    }
+    const started = Date.now();
+    const tick = () => setClock(formatRemoteClock(Date.now() - started));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [view.role, view.state]);
 
   const message = error && KNOWN_ERRORS[error] ? t(KNOWN_ERRORS[error]) : error;
   const live = view.state === "live";
@@ -1064,6 +1323,11 @@ export default function RemotePage({
         </form>
         {view.role === "guest" && view.state === "waiting" ? <p className="chat-quiet">{t("remoteWaiting")}</p> : null}
         {view.role === "guest" && live ? <p className="chat-quiet">{t("remoteLive")}</p> : null}
+        {view.role === "guest" && live && deskOpen ? (
+          <p className="chat-quiet">
+            {t("remoteClock")} {clock}
+          </p>
+        ) : null}
         {deskOpen ? <p className="chat-quiet">{t("remoteWindowHint")}</p> : null}
         {quality ? (
           <p className="chat-quiet">
@@ -1072,32 +1336,56 @@ export default function RemotePage({
               .replaceAll("{path}", t(pathLabelKey(view.peerPath)))}
           </p>
         ) : null}
-        {view.role === "guest" && live && !deskOpen && frame ? (
-          <img
-            className="remote-stage"
-            src={frame}
-            alt=""
-            draggable={false}
-            tabIndex={0}
-            onPointerMove={(event) => pointer(event, "move")}
-            onPointerDown={(event) => {
-              event.currentTarget.focus();
-              pointer(event, "down");
-            }}
-            onPointerUp={(event) => pointer(event, "up")}
-            onContextMenu={(event) => event.preventDefault()}
-            onWheel={wheel}
-            onKeyDown={(event) => {
-              event.preventDefault();
-              sendInput({ kind: "key", code: event.code, down: true });
-            }}
-            onKeyUp={(event) => {
-              event.preventDefault();
-              sendInput({ kind: "key", code: event.code, down: false });
-            }}
-          />
+        {view.role === "guest" && live && !deskOpen && hasFrame ? (
+          <div className="remote-picture">
+            <div className="remote-controls">
+              <span className="remote-clock">
+                {t("remoteClock")} {clock}
+              </span>
+              <button className="btn btn-ghost" type="button" onClick={() => void sendRemoteSAS()}>
+                {t("remoteSAS")}
+              </button>
+            </div>
+            <img
+              ref={stageRef}
+              className={pictureKind === "h264" ? "remote-stage is-hidden" : "remote-stage"}
+              alt=""
+              draggable={false}
+              tabIndex={0}
+              onPointerMove={(event) => pointer(event, "move")}
+              onPointerDown={(event) => {
+                event.currentTarget.focus();
+                pointer(event, "down");
+              }}
+              onPointerUp={(event) => pointer(event, "up")}
+              onContextMenu={(event) => event.preventDefault()}
+              onWheel={wheel}
+              onFocus={() => armRemoteKeys(true)}
+              onBlur={() => armRemoteKeys(false)}
+              onKeyDown={(event) => pressKey(event, true)}
+              onKeyUp={(event) => pressKey(event, false)}
+            />
+            <canvas
+              ref={canvasRef}
+              className={pictureKind === "h264" ? "remote-stage" : "remote-stage is-hidden"}
+              tabIndex={0}
+              onPointerMove={(event) => pointer(event, "move")}
+              onPointerDown={(event) => {
+                event.currentTarget.focus();
+                pointer(event, "down");
+              }}
+              onPointerUp={(event) => pointer(event, "up")}
+              onContextMenu={(event) => event.preventDefault()}
+              onWheel={wheel}
+              onFocus={() => armRemoteKeys(true)}
+              onBlur={() => armRemoteKeys(false)}
+              onKeyDown={(event) => pressKey(event, true)}
+              onKeyUp={(event) => pressKey(event, false)}
+            />
+            <img ref={cursorRef} className="remote-cursor" alt="" draggable={false} />
+          </div>
         ) : null}
-        {view.role === "guest" && live && !deskOpen && !frame ? (
+        {view.role === "guest" && live && !deskOpen && !hasFrame ? (
           <video
             ref={videoRef}
             className="remote-stage"
@@ -1113,14 +1401,10 @@ export default function RemotePage({
             onPointerUp={(event) => pointer(event, "up")}
             onContextMenu={(event) => event.preventDefault()}
             onWheel={wheel}
-            onKeyDown={(event) => {
-              event.preventDefault();
-              sendInput({ kind: "key", code: event.code, down: true });
-            }}
-            onKeyUp={(event) => {
-              event.preventDefault();
-              sendInput({ kind: "key", code: event.code, down: false });
-            }}
+            onFocus={() => armRemoteKeys(true)}
+            onBlur={() => armRemoteKeys(false)}
+            onKeyDown={(event) => pressKey(event, true)}
+            onKeyUp={(event) => pressKey(event, false)}
           />
         ) : null}
         {showLinked && view.role === "guest" ? (
@@ -1253,6 +1537,7 @@ export default function RemotePage({
           pageSize={MINE_PAGE}
           onPage={setMinePage}
           trustable
+          canTrust={(value) => deviceCanBeTrusted(value, visitors, controlled, history)}
           trusted={trusted}
           linked={linked}
           showLinked={showLinked}
@@ -1276,6 +1561,7 @@ export default function RemotePage({
             linked={linked}
             showLinked={showLinked}
             onConnect={(value) => void connectTo(value)}
+            connectable={(value) => Boolean(connectionCode(targetFor(value)))}
             onRename={(value, name) => rename("visitors", value, name)}
             onDrop={(value) => drop("visitors", value)}
             onTrust={trust}
@@ -1318,10 +1604,12 @@ function DeviceBookCard({
   capped = false,
   onPage,
   trustable,
+  canTrust,
   trusted,
   linked,
   showLinked,
   onConnect,
+  connectable,
   onRename,
   onDrop,
   onTrust,
@@ -1338,10 +1626,12 @@ function DeviceBookCard({
   capped?: boolean;
   onPage: (page: number) => void;
   trustable: boolean;
+  canTrust?: (address: string) => boolean;
   trusted: string[];
   linked: string;
   showLinked: boolean;
   onConnect: (address: string) => void;
+  connectable?: (address: string) => boolean;
   onRename: (address: string, name: string) => void;
   onDrop: (address: string) => void;
   onTrust: (address: string, on: boolean) => void;
@@ -1360,7 +1650,8 @@ function DeviceBookCard({
         {shown.length === 0 ? <p className="chat-quiet remote-devices-empty">{empty}</p> : null}
         {shown.map((item) => {
           const online = showLinked && linked === item.address;
-          const trustedOn = trustable && isTrusted(trusted, item.address);
+          const allowTrust = trustable && (canTrust ? canTrust(item.address) : true);
+          const trustedOn = allowTrust && isTrusted(trusted, item.address);
           return (
             <article key={item.address} className="remote-device">
               <PlatformMark platform={platformOf(item.os)} />
@@ -1391,15 +1682,17 @@ function DeviceBookCard({
                   </span>
                 </div>
                 <div className="remote-device-actions">
-                  <button type="button" className="btn" onClick={() => onConnect(item.address)}>
-                    {t("remoteGuest")}
-                  </button>
+                  {!connectable || connectable(item.address) ? (
+                    <button type="button" className="btn" onClick={() => onConnect(item.address)}>
+                      {t("remoteGuest")}
+                    </button>
+                  ) : null}
                   {onSave && !saved.includes(item.address) ? (
                     <button type="button" className="btn btn-ghost" onClick={() => onSave(item.address)}>
                       {t("remoteRemember")}
                     </button>
                   ) : null}
-                  {trustable ? (
+                  {allowTrust ? (
                     <button type="button" className="btn btn-ghost" onClick={() => onTrust(item.address, !trustedOn)}>
                       {trustedOn ? t("remoteUntrust") : t("remoteTrust")}
                     </button>

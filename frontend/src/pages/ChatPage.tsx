@@ -6,6 +6,7 @@ import HelpTip from "../components/HelpTip";
 import QrScanButton from "../components/QrScanButton";
 import RelayCascade from "../components/RelayCascade";
 import QrShareButton from "../components/QrShareButton";
+import ScreenDeskView from "../components/ScreenDeskView";
 import ScreenSharePopout from "../components/ScreenSharePopout";
 import VoiceNote from "../components/VoiceNote";
 import iconUrl from "../assets/icon.png";
@@ -15,14 +16,16 @@ import { useClipboardFieldPaste, type PasteFailure } from "../lib/clipboardPaste
 import { copyQrImage } from "../lib/copyQrImage";
 import { encodeQrDataURL, extractShareableAddress } from "../lib/qr";
 import { linkParts } from "../lib/chatLinks";
-import { highlightParts, matchesQuery } from "../lib/chatSearch";
+import { highlightParts } from "../lib/chatSearch";
 import { localizeChatError, systemText } from "../lib/chatText";
 import { purgeDiscardIds } from "../lib/chatPurge";
 import { createLiveCall, type CallMode, type CallRecord, type CallView, type LiveCall, type LiveDevices } from "../lib/liveCall";
+import { useScreenDesk } from "../lib/screenDesk";
 import { callModeLabel, callRecordMode, callRecordOutcome, callRecordText } from "../lib/callRecord";
 import { audioBytesToBase64, formatRecordElapsed } from "../lib/voiceBubble";
 import { startVoiceCapture, type VoiceCapture } from "../lib/voiceCapture";
 import { readPlayedVoices, rememberPlayedVoice } from "../lib/voicePlayed";
+import { formatBytes } from "../lib/miao";
 import { displayNickname } from "../lib/nickname";
 import { labelPeerAddress, remarkAddress, remarkFor, type RemarkMap } from "../lib/remark";
 import { abbreviateAddress } from "../lib/roomLabel";
@@ -86,6 +89,29 @@ function clipboardFiles(data: DataTransfer | null): File[] {
   return found;
 }
 
+const PASTE_REPEAT_MS = 1000;
+
+function filePasteKey(file: { name: string; size: number }): string {
+  return `file\0${file.name}\0${file.size}`;
+}
+
+function pathPasteKey(path: string): string {
+  return `path\0${path}`;
+}
+
+/** First paste of a file sends. Another paste of that same file inside the
+ * quiet window does not, so one Ctrl+V cannot land twice. */
+export function takeRepeatedPaste(seen: Map<string, number>, key: string, now: number, gap = PASTE_REPEAT_MS): boolean {
+  const previous = seen.get(key);
+  seen.set(key, now);
+  for (const [token, at] of seen) {
+    if (token !== key && now - at >= gap) {
+      seen.delete(token);
+    }
+  }
+  return previous == null || now - previous >= gap;
+}
+
 function clipboardPaths(data: DataTransfer | null): string[] {
   const raw = data?.getData("text/uri-list") ?? "";
   if (!raw.trim()) {
@@ -111,6 +137,61 @@ function clipboardPaths(data: DataTransfer | null): string[] {
     }
   }
   return paths;
+}
+
+type HistoryTab = "all" | "file" | "media" | "link" | "voice" | "call" | "date";
+
+const historyTabs: HistoryTab[] = ["all", "file", "media", "link", "voice", "call", "date"];
+
+const historyTabLabel: Record<HistoryTab, MessageKey> = {
+  all: "chatHistoryAll",
+  file: "chatHistoryFiles",
+  media: "chatHistoryMedia",
+  link: "chatHistoryLinks",
+  voice: "chatHistoryVoice",
+  call: "chatHistoryCalls",
+  date: "chatHistoryDate",
+};
+
+function historyKind(msg: ChatMessage, openId?: string): HistoryTab | "" {
+  if (msg.direction === "system") {
+    return "";
+  }
+  if (msg.burn && msg.direction === "in" && openId !== msg.id) {
+    return "";
+  }
+  if (msg.type === "call") {
+    return "call";
+  }
+  if (msg.type === "voice") {
+    return "voice";
+  }
+  if (msg.type === "file") {
+    const mime = msg.mime ?? "";
+    const name = msg.name ?? "";
+    if (mime.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp|heic)$/i.test(name)) {
+      return "media";
+    }
+    return "file";
+  }
+  if (/https?:\/\/\S+/i.test(msg.body ?? "")) {
+    return "link";
+  }
+  return "all";
+}
+
+function groupHistory(items: ChatMessage[]): { day: string; items: ChatMessage[] }[] {
+  const groups: { day: string; items: ChatMessage[] }[] = [];
+  for (const msg of items) {
+    const day = new Date(msg.at).toLocaleDateString();
+    const last = groups[groups.length - 1];
+    if (!last || last.day !== day) {
+      groups.push({ day, items: [msg] });
+    } else {
+      last.items.push(msg);
+    }
+  }
+  return groups;
 }
 
 export type ChatMessage = {
@@ -370,8 +451,8 @@ export default function ChatPage({
   onRoomName,
 }: Props) {
   const { t } = useI18n();
-  const [chatQuery, setChatQuery] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyTab, setHistoryTab] = useState<HistoryTab>("all");
   const ownLabel = displayNickname(nickname) || t("chatYou");
   const connected = peer.trim().length > 0;
   const detailsPin = useRef<"open" | "closed" | null>(null);
@@ -460,6 +541,7 @@ export default function ChatPage({
   const [pending, setPending] = useState<PendingOut[]>([]);
   const [dissolving, setDissolving] = useState<Set<string>>(() => new Set());
   const sendingRef = useRef(false);
+  const pastedFiles = useRef(new Map<string, number>());
   const dissolvingRef = useRef(new Set<string>());
   const burnTimer = useRef<number | null>(null);
   const captureRef = useRef<VoiceCapture | null>(null);
@@ -494,6 +576,7 @@ export default function ChatPage({
   const forceScrollRef = useRef(true);
   const dragRectEl = useRef<HTMLDivElement>(null);
   const bubbleEls = useRef(new Map<string, HTMLElement>());
+  const justDragged = useRef(false);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -517,8 +600,9 @@ export default function ChatPage({
     muted: false,
   });
   const [screenPopout, setScreenPopout] = useState(false);
+  const deskFrame = useScreenDesk().frame;
   const screenSource = shellView ?? callView;
-  const remoteScreen = screenSource.mode === "screen" && hasVideoTrack(screenSource.remoteStream);
+  const remoteScreen = screenSource.mode === "screen" && (deskFrame != null || hasVideoTrack(screenSource.remoteStream));
   const popoutOpen = shellCall ? shellScreenOpen : screenPopout;
   const showScreenPopout = remoteScreen && !popoutOpen;
   if (!shellCall && !callRef.current) {
@@ -613,6 +697,7 @@ export default function ChatPage({
       return;
     }
     const box = log.getBoundingClientRect();
+    justDragged.current = false;
     dragRef.current = {
       pointerId: ev.pointerId,
       startX: ev.clientX,
@@ -656,6 +741,9 @@ export default function ChatPage({
     if (!drag.active) {
       return;
     }
+    // The click that follows pointerup still sees the previous selection.
+    // Ignore it, or the first box is merged back in.
+    justDragged.current = true;
     const left = Math.min(drag.startX, ev.clientX) - drag.originX;
     const top = Math.min(drag.startY, ev.clientY) - drag.originY;
     const width = Math.abs(ev.clientX - drag.startX);
@@ -670,24 +758,21 @@ export default function ChatPage({
       if (msg.direction === "system") {
         continue;
       }
-      const el = bubbleEls.current.get(msg.id);
-      if (!el) {
+      const row = bubbleEls.current.get(msg.id);
+      const bubble = row?.querySelector(".chat-bubble");
+      if (!(bubble instanceof HTMLElement)) {
         continue;
       }
-      const br = el.getBoundingClientRect();
-      const logBox = logRef.current?.getBoundingClientRect();
+      const br = bubble.getBoundingClientRect();
       const rel = {
-        left: logBox ? logBox.left - drag.originX : br.left - drag.originX,
+        left: br.left - drag.originX,
         top: br.top - drag.originY,
-        width: logBox ? logBox.width : br.width,
+        width: br.width,
         height: br.height,
       };
       if (rectsIntersect(local, rel)) {
         hit.add(msg.id);
       }
-    }
-    if (hit.size === 0) {
-      return;
     }
     applySelection(hit);
   }
@@ -1266,12 +1351,18 @@ export default function ChatPage({
       return;
     }
     event.preventDefault();
+    const now = Date.now();
+    const freshFiles = files.filter((file) => takeRepeatedPaste(pastedFiles.current, filePasteKey(file), now));
+    const freshPaths = paths.filter((path) => takeRepeatedPaste(pastedFiles.current, pathPasteKey(path), now));
+    if (freshFiles.length === 0 && freshPaths.length === 0) {
+      return;
+    }
     void (async () => {
       try {
-        for (const file of files) {
+        for (const file of freshFiles) {
           await sendBrowserFile(file);
         }
-        for (const path of paths) {
+        for (const path of freshPaths) {
           await sendPath(path);
         }
       } catch (err) {
@@ -1396,7 +1487,7 @@ export default function ChatPage({
   const pendingVisible = pending.filter((item) => !pendingLanded(item, messages));
   const pendingIds = new Set(pendingVisible.map((item) => item.msg.id));
   const transcript = [...messages, ...pendingVisible.map((item) => item.msg)];
-  const query = chatQuery.trim();
+  const query = "";
   function searchableText(msg: ChatMessage): string {
     if (msg.direction === "system") {
       return systemText(msg.code, msg.body ?? "", t);
@@ -1426,7 +1517,15 @@ export default function ChatPage({
     }
     return msg.body ?? "";
   }
-  const hits = query ? transcript.filter((msg) => matchesQuery(searchableText(msg), query)) : [];
+  const historyItems = transcript
+    .filter((msg) => {
+      const kind = historyKind(msg, openMessage?.id);
+      if (!kind) {
+        return false;
+      }
+      return historyTab === "all" || historyTab === "date" || kind === historyTab;
+    })
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const lastShownId = transcript.length > 0 ? transcript[transcript.length - 1].id : "";
 
   useLayoutEffect(() => {
@@ -1528,8 +1627,31 @@ export default function ChatPage({
   }
 
   function openHistory(): void {
-    setChatQuery("");
+    setHistoryTab("all");
     setHistoryOpen(true);
+  }
+
+  function historyRow(msg: ChatMessage) {
+    const text = searchableText(msg).replace(/\s+/g, " ").trim();
+    const who = msg.direction === "out" ? t("chatYou") : msg.direction === "in" ? t("chatPeerName") : "";
+    const when = stamp(msg.at);
+    return (
+      <button
+        key={msg.id}
+        type="button"
+        className="chat-history-hit"
+        data-msgid={msg.id}
+        onClick={() => {
+          setHistoryOpen(false);
+          window.requestAnimationFrame(() => {
+            document.querySelector(`[data-msgid="${CSS.escape(msg.id)}"]`)?.scrollIntoView({ block: "center" });
+          });
+        }}
+      >
+        <small>{[who, when].filter(Boolean).join(" · ")}</small>
+        <span>{text}</span>
+      </button>
+    );
   }
 
   return (
@@ -1795,6 +1917,11 @@ export default function ChatPage({
                 openCopyMenu(event, link?.textContent || copyTextFor(msg));
               }}
               onClick={(ev) => {
+                if (justDragged.current) {
+                  justDragged.current = false;
+                  ev.preventDefault();
+                  return;
+                }
                 if (!multiSelectActive) {
                   return;
                 }
@@ -1853,9 +1980,12 @@ export default function ChatPage({
           .filter((tr) => tr.status !== "done")
           .map((tr) => {
             const ratio = tr.size > 0 ? Math.min(1, Math.max(0, tr.offset / tr.size)) : 0;
-            const waiting = tr.status !== "error" && ratio <= 0;
             const failed = tr.status === "error";
-            const progressing = tr.status !== "meta";
+            const incoming = tr.dir === "in";
+            // The sender already has the file, so the ring starts when bytes move.
+            // The receiver is still waiting on meta, and needs the same spinner.
+            const waiting = !failed && (ratio <= 0 || (incoming && tr.status === "meta"));
+            const progressing = failed || tr.status !== "meta" || incoming;
             const reason = failed
               ? tr.error === "File failed verification."
                 ? t("chatFileVerify")
@@ -2014,7 +2144,7 @@ export default function ChatPage({
           setScreenPopout(true);
         }}
       />
-      {!shellCall && screenPopout && view.remoteStream ? (
+      {!shellCall && screenPopout && (view.remoteStream || deskFrame) ? (
         <ScreenSharePopout
           stream={view.remoteStream}
           onClose={() => setScreenPopout(false)}
@@ -2025,10 +2155,7 @@ export default function ChatPage({
         <div
           className="modal-backdrop"
           role="presentation"
-          onClick={() => {
-            setHistoryOpen(false);
-            setChatQuery("");
-          }}
+          onClick={() => setHistoryOpen(false)}
         >
           <div
             className="glass modal chat-history"
@@ -2039,7 +2166,6 @@ export default function ChatPage({
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 setHistoryOpen(false);
-                setChatQuery("");
               }
             }}
           >
@@ -2049,49 +2175,35 @@ export default function ChatPage({
                 className="chat-history-btn"
                 type="button"
                 aria-label={t("chatSelectClose")}
-                onClick={() => {
-                  setHistoryOpen(false);
-                  setChatQuery("");
-                }}
+                onClick={() => setHistoryOpen(false)}
               >
                 <CloseIcon />
               </button>
             </div>
-            <input
-              className="chat-history-query"
-              type="search"
-              value={chatQuery}
-              autoFocus
-              placeholder={t("chatSearchPlaceholder")}
-              aria-label={t("chatSearch")}
-              onChange={(ev) => setChatQuery(ev.target.value)}
-            />
+            <div className="chat-history-tabs" role="tablist">
+              {historyTabs.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={historyTab === tab}
+                  className={historyTab === tab ? "on" : ""}
+                  onClick={() => setHistoryTab(tab)}
+                >
+                  {t(historyTabLabel[tab])}
+                </button>
+              ))}
+            </div>
             <div className="chat-history-list">
-              {query ? null : <p className="lede">{t("chatSearchPlaceholder")}</p>}
-              {query && hits.length === 0 ? <p className="lede">{t("chatSearchEmpty")}</p> : null}
-              {hits.map((msg) => {
-                const text = searchableText(msg).replace(/\s+/g, " ").trim();
-                const who = msg.direction === "out" ? t("chatYou") : msg.direction === "in" ? t("chatPeerName") : "";
-                const when = stamp(msg.at);
-                return (
-                  <button
-                    key={msg.id}
-                    type="button"
-                    className="chat-history-hit"
-                    data-msgid={msg.id}
-                    onClick={() => {
-                      setHistoryOpen(false);
-                      setChatQuery("");
-                      window.requestAnimationFrame(() => {
-                        document.querySelector(`[data-msgid="${CSS.escape(msg.id)}"]`)?.scrollIntoView({ block: "center" });
-                      });
-                    }}
-                  >
-                    <small>{[who, when].filter(Boolean).join(" · ")}</small>
-                    <HighlightText text={text} query={query} />
-                  </button>
-                );
-              })}
+              {historyItems.length === 0 ? <p className="lede">{t("chatHistoryEmpty")}</p> : null}
+              {historyTab === "date"
+                ? groupHistory(historyItems).map((group) => (
+                    <section key={group.day} className="chat-history-day">
+                      <h4>{group.day}</h4>
+                      {group.items.map((msg) => historyRow(msg))}
+                    </section>
+                  ))
+                : historyItems.map((msg) => historyRow(msg))}
             </div>
           </div>
         </div>
@@ -2181,6 +2293,7 @@ function CallPanel({
   onScreenPopout: () => void;
 }) {
   const { t } = useI18n();
+  const desk = useScreenDesk();
   const live = view.phase === "building" || view.phase === "live";
   const status = (
     <CallStatus
@@ -2193,9 +2306,10 @@ function CallPanel({
     />
   );
   // Screen share: the status sits as a bar at the bottom of the shared-screen preview.
+  const deskOn = live && view.mode === "screen" && desk.frame != null;
   const screenOn =
     live && view.mode === "screen"
-      ? hasVideoTrack(view.remoteStream)
+      ? deskOn || hasVideoTrack(view.remoteStream)
         ? "remote"
         : hasVideoTrack(view.localStream)
           ? "local"
@@ -2229,7 +2343,8 @@ function CallPanel({
                 label={t("chatRemoteMedia")}
                 stream={view.remoteStream}
                 muted={remoteMuted}
-                onExpand={showScreenPopout ? onScreenPopout : undefined}
+                desk={deskOn}
+                onExpand={showScreenPopout || deskOn ? onScreenPopout : undefined}
                 overlay={screenOn === "remote" ? status : null}
               />
             </>
@@ -2259,12 +2374,14 @@ function MediaPreview({
   muted,
   onExpand,
   overlay = null,
+  desk = false,
 }: {
   label: string;
   stream: MediaStream | null;
   muted?: boolean;
   onExpand?: () => void;
   overlay?: ReactNode;
+  desk?: boolean;
 }) {
   const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -2284,9 +2401,9 @@ function MediaPreview({
   return (
     // The label stays for screen readers only; the panel shows no "Local preview" / "Remote media" captions.
     <div className="media-slot" role="group" aria-label={label}>
-      {showVideo ? (
+      {showVideo || desk ? (
         <div className="media-frame">
-          <video ref={videoRef as RefObject<HTMLVideoElement>} autoPlay muted={muted} playsInline />
+          {desk ? <ScreenDeskView /> : <video ref={videoRef as RefObject<HTMLVideoElement>} autoPlay muted={muted} playsInline />}
           {onExpand ? (
             <button
               className="media-expand"
@@ -2451,7 +2568,7 @@ function BubbleBody({
           <FileShot msg={msg} onOpen={onOpenFile} />
         ) : msg.type === "file" ? (
           <p className="chat-file-meta">
-            <HighlightText text={msg.name ?? ""} query={query} /> · {msg.size ?? 0}
+            <HighlightText text={msg.name ?? ""} query={query} /> · {formatBytes(msg.size ?? 0)}
           </p>
         ) : null}
       </div>
@@ -2469,7 +2586,7 @@ function BubbleBody({
     return (
       <div className="chat-file">
         <p className="chat-file-meta">
-          <HighlightText text={msg.name ?? ""} query={query} /> · {msg.size ?? 0}
+          <HighlightText text={msg.name ?? ""} query={query} /> · {formatBytes(msg.size ?? 0)}
         </p>
         {msg.burn && msg.direction === "out" ? <BurnBadge caps={caps} /> : null}
       </div>

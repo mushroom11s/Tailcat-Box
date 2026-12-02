@@ -127,6 +127,15 @@ describe("drag rectangle selection", () => {
     expect(screen.getByText("1 selected")).toBeTruthy();
     expect(bubble.className).toMatch(/selected/);
     expect(out.className).not.toMatch(/selected/);
+
+    fireEvent.pointerDown(log, { clientX: 180, clientY: 180, button: 0, pointerId: 2 });
+    fireEvent.pointerMove(log, { clientX: 260, clientY: 260, pointerId: 2 });
+    fireEvent.pointerUp(log, { clientX: 260, clientY: 260, pointerId: 2 });
+    fireEvent.click(out);
+
+    expect(screen.getByText("1 selected")).toBeTruthy();
+    expect(bubble.className).not.toMatch(/selected/);
+    expect(out.className).toMatch(/selected/);
   });
 
   it("does not start drag-select from a button", () => {

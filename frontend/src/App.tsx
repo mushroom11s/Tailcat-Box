@@ -3,6 +3,7 @@ import { WindowSetBackgroundColour, WindowSetDarkTheme, WindowSetLightTheme, Win
 import RemoteIncoming from "./components/RemoteIncoming";
 import DerpSuggest from "./components/DerpSuggest";
 import ScreenSharePopout from "./components/ScreenSharePopout";
+import { useScreenDesk } from "./lib/screenDesk";
 import Onboarding from "./components/Onboarding";
 import { ToastProvider, useToasts } from "./components/toasts";
 import ChatPage, { type ChatMessage } from "./pages/ChatPage";
@@ -161,6 +162,7 @@ function AppShell() {
   const [order, setOrder] = useState<string[]>([]);
   const [pins, setPins] = useState<string[]>(() => readRoomPins());
   const [roomNames, setRoomNames] = useState<Record<string, string>>(() => readRoomNames());
+  const [renamingRoom, setRenamingRoom] = useState("");
   const [focus, setFocus] = useState("");
   const [lobby, setLobby] = useState(true);
   const [lobbyPeer, setLobbyPeer] = useState("");
@@ -1269,7 +1271,8 @@ function AppShell() {
   const chatRoom = !lobby && focus && rooms[focus] ? rooms[focus] : undefined;
   const showLobby = page === "chat" && !chatRoom;
   const hostingChat = page === "chat" && Boolean(chatRoom);
-  const screenRemote = callView.mode === "screen" && hasVideoTrack(callView.remoteStream);
+  const deskFrame = useScreenDesk().frame;
+  const screenRemote = callView.mode === "screen" && (deskFrame != null || hasVideoTrack(callView.remoteStream));
   useEffect(() => {
     // The popout opens only from the expand icon on the shared screen; close it when the share ends.
     if (!screenRemote) {
@@ -1391,6 +1394,31 @@ function AppShell() {
                       const pinned = pins.includes(id);
                       return (
                         <div key={id} className={`nav-room-row has-pin${pinned ? " is-pinned" : ""}`}>
+                          {renamingRoom === id ? (
+                            <input
+                              className="nav-room-rename"
+                              aria-label={t("chatRoomName")}
+                              defaultValue={roomNames[room.address] ?? ""}
+                              placeholder={label}
+                              autoFocus
+                              onClick={(event) => event.stopPropagation()}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter") {
+                                  rememberRoomName(room.address, event.currentTarget.value);
+                                  setRenamingRoom("");
+                                } else if (event.key === "Escape") {
+                                  event.currentTarget.dataset.skip = "1";
+                                  setRenamingRoom("");
+                                }
+                              }}
+                              onBlur={(event) => {
+                                if (event.currentTarget.dataset.skip !== "1") {
+                                  rememberRoomName(room.address, event.currentTarget.value);
+                                }
+                                setRenamingRoom("");
+                              }}
+                            />
+                          ) : (
                           <button
                             type="button"
                             className={`nav-btn nav-child ${selected ? "active" : ""}`}
@@ -1398,10 +1426,21 @@ function AppShell() {
                             onClick={() => selectRoom(id)}
                           >
                             <span className="nav-room-label">
-                              <span className="nav-room-primary">{label}</span>
+                              <span
+                                className="nav-room-primary"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  event.preventDefault();
+                                  selectRoom(id);
+                                  setRenamingRoom(id);
+                                }}
+                              >
+                                {label}
+                              </span>
                               {room.keyName ? <span className="nav-room-key">{room.keyName}</span> : null}
                             </span>
                           </button>
+                          )}
                           <button
                             type="button"
                             className={`nav-room-pin${pinned ? " on" : ""}`}
@@ -1623,7 +1662,7 @@ function AppShell() {
           </div>
         </div>
       ) : null}
-      {screenPopout && callView.remoteStream ? (
+      {screenPopout && (callView.remoteStream || deskFrame) ? (
         <ScreenSharePopout
           stream={callView.remoteStream}
           onClose={() => setScreenPopout(false)}

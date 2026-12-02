@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"crypto/rand"
@@ -22,12 +23,14 @@ import (
 	"github.com/mushroom11s/tailcat-box/internal/chat"
 	"github.com/mushroom11s/tailcat-box/internal/derpscan"
 	"github.com/mushroom11s/tailcat-box/internal/deskcap"
+	"github.com/mushroom11s/tailcat-box/internal/hostbar"
 	"github.com/mushroom11s/tailcat-box/internal/hotkey"
 	"github.com/mushroom11s/tailcat-box/internal/linuxwebview"
 	"github.com/mushroom11s/tailcat-box/internal/miao"
 	"github.com/mushroom11s/tailcat-box/internal/migrate"
 	"github.com/mushroom11s/tailcat-box/internal/notify"
 	"github.com/mushroom11s/tailcat-box/internal/remote"
+	"github.com/mushroom11s/tailcat-box/internal/screenshare"
 	"github.com/mushroom11s/tailcat-box/internal/screenwin"
 	"github.com/mushroom11s/tailcat-box/internal/service"
 	"github.com/mushroom11s/tailcat-box/internal/session"
@@ -77,9 +80,12 @@ type App struct {
 	trayIcon   []byte
 	settings   *settings.Store
 	hotkeys    *hotkey.Hook
-	ssh        *sshdesk.Store
-	sshMu      sync.Mutex
-	remoteMu   sync.Mutex
+	// quitting is set before a real quit so closing the main window can hide
+	// to the tray instead of exiting, without trapping the Quit menu.
+	quitting atomic.Bool
+	ssh      *sshdesk.Store
+	sshMu    sync.Mutex
+	remoteMu sync.Mutex
 	// remoteKey is the saved key currently hosting remote control.
 	// A named key can listen in only one place at a time.
 	remoteKey  string
@@ -224,6 +230,7 @@ func (a *App) SetUILocale(locale string) {
 		a.tray.SetProductName(title, title)
 		a.tray.SetLocale(locale)
 	}
+	hostbar.ApplyLocale(locale)
 	if a.ctx == nil {
 		return
 	}
@@ -330,6 +337,7 @@ func (a *App) startup(ctx context.Context) {
 		a.syncApplicationMenu(title)
 	}
 	a.tray.Start(a.trayIcon)
+	a.syncLaunchAtLogin()
 	winchrome.RoundCorners(windowTitle)
 	go a.forwardEvents()
 	a.startWindowHotkeys()
@@ -340,6 +348,10 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.remote != nil {
+		a.remote.End()
+	}
+	screenwin.CloseAll()
 	if a.hotkeys != nil {
 		a.hotkeys.Stop()
 	}
@@ -488,6 +500,7 @@ func (a *App) hideWindow() {
 	if a.ctx == nil {
 		return
 	}
+	a.closeExtraWindows()
 	runtime.WindowHide(a.ctx)
 	hotkey.NoteShown(false)
 }
@@ -526,7 +539,36 @@ func (a *App) quitApp() {
 	if a.ctx == nil {
 		return
 	}
+	a.quitting.Store(true)
+	a.closeExtraWindows()
 	runtime.Quit(a.ctx)
+}
+
+// beforeClose runs when the main window is asked to close. With a tray icon
+// that hides the app instead of exiting, and the remote window has to go too.
+// Returning true cancels the quit.
+func (a *App) beforeClose(ctx context.Context) bool {
+	a.closeExtraWindows()
+	if a.remote != nil && !a.quitting.Load() {
+		a.remote.Release()
+	}
+	// Windows no longer hides by itself, so the close button comes through here.
+	// Other systems already hide on their own; cancelling their quit would trap the app.
+	if goruntime.GOOS != "windows" || a.quitting.Load() || !tray.Available() {
+		return false
+	}
+	runtime.WindowHide(ctx)
+	hotkey.NoteShown(false)
+	return true
+}
+
+// closeExtraWindows closes the remote-control and screen-share windows.
+// They are separate from the main window, so hiding or quitting would leave them up.
+func (a *App) closeExtraWindows() {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "tailcat:app-hide")
+	}
+	screenwin.CloseAll()
 }
 
 func (a *App) activeSessionCount() int {
@@ -914,6 +956,23 @@ func (a *App) CaptureDesk(maxW, maxH int) (string, error) {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(raw), nil
+}
+
+// StartScreenGrab sends the desktop with the same DXGI and H.264 path as
+// remote control. The page forwards each frame on the screen-share call.
+func (a *App) StartScreenGrab() error {
+	if a.remote != nil {
+		view := a.remote.Current()
+		if view.Role == "host" && view.State == "live" {
+			return screenshare.ErrUnavailable
+		}
+	}
+	return screenshare.Start(a.ctx)
+}
+
+// StopScreenGrab ends the chat screen grab and releases the encoder.
+func (a *App) StopScreenGrab() {
+	screenshare.Stop()
 }
 
 // SendChatVoice sends a port 103 voice note. audioBase64 is standard base64 of the
@@ -1385,6 +1444,58 @@ func (a *App) SendRemoteInput(input remote.Input) error {
 		return fmt.Errorf("remote control is not available")
 	}
 	return a.remote.SendInput(input)
+}
+
+// SendRemoteKey forwards one key. A new clipboard copy is pasted into the controlled computer on Ctrl+V or Cmd+V.
+func (a *App) SendRemoteKey(code string, down, ctrl, alt bool) error {
+	if a.remote == nil {
+		return fmt.Errorf("remote control is not available")
+	}
+	return a.remote.HandleKey(code, down, ctrl, alt)
+}
+
+// SetRemotePicture asks the controlled computer to capture at auto, 540p, 720p, 1080p, or 1440p.
+func (a *App) SetRemotePicture(id string) error {
+	if a.remote == nil {
+		return fmt.Errorf("remote control is not available")
+	}
+	return a.remote.SetPicture(id)
+}
+
+// SetRemoteFPS asks the controlled computer for 15, 30, 60, or auto frames per second.
+func (a *App) SetRemoteFPS(id string) error {
+	if a.remote == nil {
+		return fmt.Errorf("remote control is not available")
+	}
+	return a.remote.SetFPS(id)
+}
+
+// SetRemotePointer chooses smart, remote, or local cursor drawing.
+func (a *App) SetRemotePointer(mode string) error {
+	if a.remote == nil {
+		return fmt.Errorf("remote control is not available")
+	}
+	return a.remote.SetPointer(mode)
+}
+
+// SendRemoteSAS asks the controlled computer to open the Windows security screen.
+func (a *App) SendRemoteSAS() {
+	if a.remote == nil {
+		return
+	}
+	a.remote.SendSAS()
+}
+
+// ArmRemoteKeys passes shortcuts to the controlled computer while the remote picture is focused.
+func (a *App) ArmRemoteKeys(on bool) {
+	if a.remote == nil {
+		return
+	}
+	if on {
+		remote.ArmKeys(a.remote.HandleKey)
+		return
+	}
+	remote.DisarmKeys()
 }
 
 // EndMiaoShare stops the share and deletes its temp copies.
@@ -2086,6 +2197,23 @@ func fileExists(path string) bool {
 // GetSystemInfo returns OS version, launch-at-login state, and a local network summary.
 func (a *App) GetSystemInfo() SystemInfo {
 	return a.systemInfo()
+}
+
+// syncLaunchAtLogin stores the OS login item in settings. The installer can
+// write that item before settings.json exists, and the toggle reads it back.
+func (a *App) syncLaunchAtLogin() {
+	if a.settings == nil || !autostart.Supported() {
+		return
+	}
+	enabled, err := autostart.Enabled()
+	if err != nil {
+		return
+	}
+	saved, _ := a.settings.Snapshot()
+	if saved == enabled {
+		return
+	}
+	_ = a.settings.SetLaunchAtLogin(enabled)
 }
 
 // SetLaunchAtLogin updates the persisted preference and, on macOS/Windows, the OS login item.

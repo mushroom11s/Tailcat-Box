@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
-import ChatPage, { type ChatMessage } from "./pages/ChatPage";
+import ChatPage, { takeRepeatedPaste, type ChatMessage } from "./pages/ChatPage";
 import { LocaleProvider } from "./i18n";
 import { translate } from "./i18n/locale";
 
@@ -363,7 +363,7 @@ describe("burn preview and file download affordances", () => {
     expect(bubble.contains(download)).toBe(false);
     expect(download.closest(".chat-outside-actions")).toBeTruthy();
     expect(download.querySelector("svg")).toBeTruthy();
-    expect(screen.getByText("notes.txt · 4")).toBeTruthy();
+    expect(screen.getByText("notes.txt · 4 B")).toBeTruthy();
     expect(bubble.querySelector("img")).toBeNull();
   });
 
@@ -542,6 +542,42 @@ describe("stick to bottom", () => {
     await user.click(box);
     await user.paste("hello");
     expect(box.value).toBe("hello");
+  });
+
+  it("sends one copy when the same file is pasted again immediately", async () => {
+    const onSendBrowserFile = vi.fn().mockResolvedValue("");
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      renderChat({ onSendBrowserFile });
+      const box = document.getElementById("chat-composer") as HTMLTextAreaElement;
+      const file = new File(["png"], "shot.png", { type: "image/png" });
+      const other = new File(["gif"], "other.gif", { type: "image/gif" });
+      const paste = (item: File) =>
+        fireEvent.paste(box, {
+          clipboardData: {
+            items: [{ kind: "file", getAsFile: () => item }],
+            files: [],
+            getData: () => "",
+          },
+        });
+      paste(file);
+      paste(file);
+      paste(other);
+      await waitFor(() => expect(onSendBrowserFile).toHaveBeenCalledTimes(2));
+      expect(onSendBrowserFile.mock.calls.map((call) => call[0])).toEqual([file, other]);
+      now.mockReturnValue(2_000);
+      paste(file);
+      await waitFor(() => expect(onSendBrowserFile).toHaveBeenCalledTimes(3));
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("counts a repeated paste from the last attempt", () => {
+    const seen = new Map<string, number>();
+    expect(takeRepeatedPaste(seen, "file-a", 0)).toBe(true);
+    expect(takeRepeatedPaste(seen, "file-a", 999)).toBe(false);
+    expect(takeRepeatedPaste(seen, "file-a", 1_999)).toBe(true);
   });
 
   it("keeps a pasted connection code as text", async () => {

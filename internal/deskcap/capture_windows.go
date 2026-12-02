@@ -17,6 +17,7 @@ var (
 	procReleaseDC              = user32.NewProc("ReleaseDC")
 	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
 	procGetCursorInfo          = user32.NewProc("GetCursorInfo")
+	procLoadCursor             = user32.NewProc("LoadCursorW")
 	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
 	procSelectObject           = gdi32.NewProc("SelectObject")
@@ -25,6 +26,10 @@ var (
 	procDeleteDC               = gdi32.NewProc("DeleteDC")
 	procDeleteObject           = gdi32.NewProc("DeleteObject")
 	procDrawIconEx             = user32.NewProc("DrawIconEx")
+	procGetIconInfo            = user32.NewProc("GetIconInfo")
+	procStretchBlt             = gdi32.NewProc("StretchBlt")
+	procSetStretchBltMode      = gdi32.NewProc("SetStretchBltMode")
+	procSetDpiCtx              = user32.NewProc("SetProcessDpiAwarenessContext")
 )
 
 const (
@@ -38,7 +43,14 @@ const (
 	captureblt        = 0x40000000
 	cursorShowing     = 0x00000001
 	diNormal          = 0x0003
+	// COLORONCOLOR drops extra source pixels instead of filtering them.
+	// It is the fast scale remote desktops use when the picture has to
+	// stay ahead of the pointer. A box filter in Go was missing frames.
+	stretchColorOnColor = 3
 )
+
+// skipCursor keeps the pointer out of a frame that will receive it as its own layer.
+var skipCursor bool
 
 type bitmapInfoHeader struct {
 	Size          uint32
@@ -77,8 +89,26 @@ func metric(n int) int32 {
 	return int32(v)
 }
 
+// preferPhysicalPixels asks Windows for the real desktop size before DXGI
+// starts. A factory opened earlier sees a smaller, virtualized desktop while
+// the cursor still uses the real size, so the arrow lands in the wrong place.
+func preferPhysicalPixels() {
+	if procSetDpiCtx.Find() != nil {
+		return
+	}
+	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is -4.
+	procSetDpiCtx.Call(^uintptr(3))
+}
+
 // grab copies the virtual desktop (every monitor) with GDI. No picker.
 func grab() (image.Image, error) {
+	return grabFor(0, 0)
+}
+
+// grabFor copies the virtual desktop and, when it is larger than maxW by maxH,
+// scales it in GDI. Reading a 4K bitmap into Go and shrinking it there was
+// slower than the frame interval, so the picture stepped instead of moving.
+func grabFor(maxW, maxH int) (image.Image, error) {
 	x := metric(smXVirtualScreen)
 	y := metric(smYVirtualScreen)
 	w := metric(smCXVirtualScreen)
@@ -116,8 +146,39 @@ func grab() (image.Image, error) {
 	if ok == 0 {
 		return nil, errors.New("desktop capture failed")
 	}
-	drawCursor(mem, x, y)
+	if !skipCursor {
+		drawCursor(mem, x, y)
+	}
 
+	outDC, outBmp := mem, bmp
+	outW, outH := w, h
+	if maxW > 0 && maxH > 0 {
+		tw, th := frameSize(int(w), int(h), maxW, maxH)
+		if tw > 0 && th > 0 && (tw != int(w) || th != int(h)) {
+			smallDC, _, _ := procCreateCompatibleDC.Call(hdc)
+			smallBmp, _, _ := procCreateCompatibleBitmap.Call(hdc, uintptr(tw), uintptr(th))
+			if smallDC != 0 {
+				defer procDeleteDC.Call(smallDC)
+			}
+			if smallBmp != 0 {
+				defer procDeleteObject.Call(smallBmp)
+			}
+			if smallDC != 0 && smallBmp != 0 {
+				prev, _, _ := procSelectObject.Call(smallDC, smallBmp)
+				_, _, _ = procSetStretchBltMode.Call(smallDC, stretchColorOnColor)
+				scaled, _, _ := procStretchBlt.Call(smallDC, 0, 0, uintptr(tw), uintptr(th), mem, 0, 0, uintptr(w), uintptr(h), srccopy)
+				_, _, _ = procSelectObject.Call(smallDC, prev)
+				if scaled != 0 {
+					outDC, outBmp = smallDC, smallBmp
+					outW, outH = int32(tw), int32(th)
+				}
+			}
+		}
+	}
+	return readBitmap(outDC, outBmp, outW, outH)
+}
+
+func readBitmap(mem, bmp uintptr, w, h int32) (image.Image, error) {
 	stride := ((int(w)*32 + 31) / 32) * 4
 	buf := make([]byte, stride*int(h))
 	hdr := bitmapInfoHeader{
@@ -153,13 +214,56 @@ func grab() (image.Image, error) {
 	return img, nil
 }
 
+func arrowCursor(h uintptr) bool {
+	if h == 0 {
+		return false
+	}
+	stock, _, _ := procLoadCursor.Call(0, 32512) // IDC_ARROW
+	if stock != 0 && h == stock {
+		return true
+	}
+	var icon iconInfo
+	got, _, _ := procGetIconInfo.Call(h, uintptr(unsafe.Pointer(&icon)))
+	if got == 0 {
+		return false
+	}
+	if icon.hbmMask != 0 {
+		procDeleteObject.Call(icon.hbmMask)
+	}
+	if icon.hbmColor != 0 {
+		procDeleteObject.Call(icon.hbmColor)
+	}
+	// The ordinary arrow's tip is the corner. A text beam or a hand is not.
+	return icon.xHotspot <= 3 && icon.yHotspot <= 3
+}
+
 func drawCursor(mem uintptr, originX, originY int32) {
 	info := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
 	ok, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&info)))
-	if ok == 0 || info.Flags&cursorShowing == 0 || info.HCursor == 0 {
+	showing := ok != 0 && info.Flags&cursorShowing != 0 && info.HCursor != 0
+	if !showing || !BakePointer(PointerMode(), true, arrowCursor(info.HCursor)) {
 		return
 	}
 	dx := info.Pt.X - originX
 	dy := info.Pt.Y - originY
+	var icon iconInfo
+	if ok, _, _ := procGetIconInfo.Call(info.HCursor, uintptr(unsafe.Pointer(&icon))); ok != 0 {
+		dx -= icon.xHotspot
+		dy -= icon.yHotspot
+		if icon.hbmMask != 0 {
+			procDeleteObject.Call(icon.hbmMask)
+		}
+		if icon.hbmColor != 0 {
+			procDeleteObject.Call(icon.hbmColor)
+		}
+	}
 	_, _, _ = procDrawIconEx.Call(mem, coord(dx), coord(dy), info.HCursor, 0, 0, 0, 0, diNormal)
+}
+
+type iconInfo struct {
+	fIcon    int32
+	xHotspot int32
+	yHotspot int32
+	hbmMask  uintptr
+	hbmColor uintptr
 }

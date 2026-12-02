@@ -1,3 +1,5 @@
+import { clearScreenDesk, ingestScreenPacket, setScreenSender, startScreenGrab, stopScreenGrab } from "./screenDesk";
+
 export const iceServers: RTCIceServer[] = [
   { urls: "stun:stun.cloudflare.com:3478" },
   { urls: "stun:stun.miwifi.com:3478" },
@@ -61,6 +63,9 @@ export type CallView = {
 export type LiveDevices = {
   getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
   getDisplayMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
+  /** Windows desktop grab. True means the call sends H.264 instead of the browser capture. */
+  startDeskGrab?: () => Promise<boolean>;
+  stopDeskGrab?: () => void;
 };
 
 export type LiveCall = {
@@ -107,6 +112,7 @@ export function createLiveCall(options: Options): LiveCall {
   const now = options.now ?? (() => Date.now());
   let linkedAt: number | null = null;
   let ringTimer: ReturnType<typeof setTimeout> | null = null;
+  let deskShare = false;
 
   function clearRing(): void {
     if (ringTimer != null) {
@@ -153,11 +159,21 @@ export function createLiveCall(options: Options): LiveCall {
   }
 
   function devices(): LiveDevices {
-    return options.devices?.() ?? defaultDevices();
+    const extra = options.devices?.();
+    const base = defaultDevices();
+    if (!extra) {
+      return base;
+    }
+    return {
+      getUserMedia: extra.getUserMedia ?? base.getUserMedia,
+      getDisplayMedia: extra.getDisplayMedia ?? base.getDisplayMedia,
+      startDeskGrab: extra.startDeskGrab ?? base.startDeskGrab,
+      stopDeskGrab: extra.stopDeskGrab ?? base.stopDeskGrab,
+    };
   }
 
   function stopStream(stream: MediaStream | null): void {
-    stream?.getTracks().forEach((track) => track.stop());
+    stream?.getTracks?.().forEach((track) => track.stop());
   }
 
   function retire(current: RTCPeerConnection | null): void {
@@ -176,16 +192,27 @@ export function createLiveCall(options: Options): LiveCall {
     stopStream(localStream);
     localStream = null;
     remoteStream = null;
+    if (deskShare) {
+      deskShare = false;
+      setScreenSender(null);
+      devices().stopDeskGrab?.();
+      clearScreenDesk();
+    }
   }
 
   async function capture(nextMode: CallMode): Promise<MediaStream> {
     const media = devices();
     if (nextMode === "screen") {
+      if (await media.startDeskGrab?.()) {
+        deskShare = true;
+        return blankStream();
+      }
       if (typeof media.getDisplayMedia !== "function") {
         throw new Error(screenUnavailableError);
       }
+      const sharp = { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 60, max: 60 } };
       try {
-        return await media.getDisplayMedia({ video: true, audio: true });
+        return await media.getDisplayMedia({ video: sharp, audio: true });
       } catch (err) {
         // A cancel stops here. A failure to capture system audio (common on
         // Windows) must not throw the screen away — ask again for video only.
@@ -193,7 +220,7 @@ export function createLiveCall(options: Options): LiveCall {
           throw new Error(screenDeniedError);
         }
         try {
-          return await media.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+          return await media.getDisplayMedia({ video: sharp, audio: false });
         } catch {
           throw new Error(screenDeniedError);
         }
@@ -296,7 +323,21 @@ export function createLiveCall(options: Options): LiveCall {
     };
     next.addEventListener("connectionstatechange", onState);
     next.addEventListener("iceconnectionstatechange", onState);
+    next.addEventListener("datachannel", (event) => {
+      const channel = (event as RTCDataChannelEvent).channel;
+      if (channel?.label === "tailcat-desk") {
+        watchDeskChannel(channel);
+      }
+    });
     return next;
+  }
+
+  function watchDeskChannel(channel: RTCDataChannel): void {
+    channel.binaryType = "arraybuffer";
+    channel.addEventListener("message", (event) => {
+      const message = event as MessageEvent<string | ArrayBuffer>;
+      ingestScreenPacket(message.data);
+    });
   }
 
   function addLocal(next: RTCPeerConnection, stream: MediaStream): void {
@@ -485,6 +526,15 @@ export function createLiveCall(options: Options): LiveCall {
         publish();
         const next = openPeer(gen);
         addLocal(next, stream);
+        if (deskShare && typeof next.createDataChannel === "function") {
+          const channel = next.createDataChannel("tailcat-desk");
+          setScreenSender((payload) => {
+            if (channel.readyState === "open" && channel.bufferedAmount < 2_000_000) {
+              channel.send(payload as never);
+            }
+          });
+        }
+        tuneScreenSender(next, stream);
         const offer = await next.createOffer();
         if (gen !== generation) {
           return;
@@ -655,14 +705,42 @@ function remoteOutcome(was: { role: CallView["role"]; linked: boolean }, reason:
   return reason === "timeout" ? "missed" : "cancelled";
 }
 
+function blankStream(): MediaStream {
+  const stream = typeof MediaStream === "function" ? new MediaStream() : null;
+  if (stream && typeof stream.getTracks === "function") {
+    return stream;
+  }
+  return { getTracks: () => [], getAudioTracks: () => [], getVideoTracks: () => [] } as unknown as MediaStream;
+}
+
+function tuneScreenSender(pc: RTCPeerConnection, stream: MediaStream): void {
+  const videos = stream.getVideoTracks?.() ?? [];
+  for (const track of videos) {
+    (track as MediaStreamTrack & { contentHint?: string }).contentHint = "detail";
+  }
+  if (typeof pc.getSenders !== "function") {
+    return;
+  }
+  for (const sender of pc.getSenders()) {
+    if (!sender.track || sender.track.kind !== "video" || typeof sender.getParameters !== "function") {
+      continue;
+    }
+    const params = sender.getParameters();
+    const encodings = params.encodings?.length ? params.encodings : [{}];
+    encodings[0] = { ...encodings[0], maxBitrate: 12_000_000, maxFramerate: 60 };
+    params.encodings = encodings;
+    params.degradationPreference = "maintain-resolution";
+    void sender.setParameters?.(params);
+  }
+}
+
 function defaultDevices(): LiveDevices {
   const media = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
-  if (!media) {
-    return {};
-  }
   return {
-    getUserMedia: (constraints) => media.getUserMedia(constraints),
-    getDisplayMedia: typeof media.getDisplayMedia === "function" ? (constraints) => media.getDisplayMedia(constraints) : undefined,
+    getUserMedia: media ? (constraints) => media.getUserMedia(constraints) : undefined,
+    getDisplayMedia: media && typeof media.getDisplayMedia === "function" ? (constraints) => media.getDisplayMedia(constraints) : undefined,
+    startDeskGrab: startScreenGrab,
+    stopDeskGrab: stopScreenGrab,
   };
 }
 
