@@ -41,6 +41,26 @@ It is built on [Tailscale Tailcat](https://github.com/tailscale/tailcat): connec
 
 ## Highlights
 
+### Remote control
+See the other computer's screen and drive it with your keyboard and mouse.
+- Turn on remote control and share a **temporary code** or a **lasting code**, or connect by pasting a code or scanning a QR code. A lasting code is bound to a saved key and stays the same after you turn it off and on
+- Devices are listed under **My devices**, **Connected to this computer**, and **Computers you have controlled**. An untrusted computer needs **Allow**; a trusted one can reconnect without another Allow and without picking a screen
+- Watch the screen at up to 1440p on a direct, low-latency link. The pointer stays aligned with the controlled computer, and **Controls** sets picture quality, frame rate, and mouse mode. The window shows whether the path is direct or relayed, and the latency
+- Copy text or files on one side and paste on the other. The controlled computer can disconnect without closing the control code; closing the control window, or quitting either app, ends the session
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/assets/demo/en/remote.png" alt="Remote control with a temporary code and QR" width="100%" /><br />
+      <sub>Temporary code and QR</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/assets/demo/en/remote-lasting.png" alt="Remote control with a lasting code while this computer is being controlled" width="100%" /><br />
+      <sub>Lasting code, this computer is being controlled</sub>
+    </td>
+  </tr>
+</table>
+
 ### Communicate
 One-to-one rooms for text, files, and voice notes, with voice and video calls and screen sharing built in.
 - Connect by pasting an address or scanning a QR code
@@ -63,13 +83,6 @@ One-to-one rooms for text, files, and voice notes, with voice and video calls an
     </td>
   </tr>
 </table>
-
-### Remote control
-See the other computer's screen and drive it with your keyboard and mouse.
-- Turn on remote control and share a **temporary code** or a **lasting code**, or connect by pasting a code or scanning a QR code. A lasting code is bound to a saved key and stays the same after you turn it off and on
-- Devices are listed under **My devices**, **Connected to this computer**, and **Computers you have controlled**. An untrusted computer needs **Allow**; a trusted one can reconnect without another Allow and without picking a screen
-- Watch the screen at up to 1440p on a direct, low-latency link. The pointer stays aligned with the controlled computer, and **Controls** sets picture quality, frame rate, and mouse mode. The window shows whether the path is direct or relayed, and the latency
-- Copy text or files on one side and paste on the other. The controlled computer can disconnect without closing the control code; closing the control window, or quitting either app, ends the session
 
 ### Share files: Mew Share
 Peer-to-peer file sharing with a pickup code or QR code.
