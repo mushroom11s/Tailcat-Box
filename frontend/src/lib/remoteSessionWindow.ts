@@ -1,6 +1,6 @@
 import iconHref from "../assets/icon.png?inline";
 import { armRemoteKeys, sendRemoteKey, type RemoteInput } from "./remoteDesk";
-import { elementPoint, fittedSize, videoPoint } from "./remoteMedia";
+import { elementPoint, picturePixels, videoPoint } from "./remoteMedia";
 import { createH264Painter, type H264Painter, type RemoteCursor, type RemoteVideoFrame } from "./remoteVideo";
 
 export type RemoteTransfer = {
@@ -159,6 +159,7 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     return null;
   }
   const win = popup;
+  let stage: HTMLDivElement;
   let video: HTMLVideoElement;
   let shot: HTMLImageElement;
   let canvas: HTMLCanvasElement;
@@ -269,7 +270,7 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     cursor.className = "cursor";
     cursor.alt = "";
     cursor.draggable = false;
-    const stage = doc.createElement("div");
+    stage = doc.createElement("div");
     stage.className = "stage";
     stage.append(shot, canvas, cursor, built);
     bar = doc.createElement("div");
@@ -484,14 +485,23 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     xferPanel.append(xferList);
     xfer.append(xferTab, xferPanel);
     let xferTimer = 0;
+    const xferSeen = new Set<string>();
     paintTransfers = (items) => {
       xferList.replaceChildren();
-      const active = items.some((item) => item.status === "active");
-      const notable = items.some((item) => item.status === "active" || item.status === "done" || item.status === "error");
-      window.clearTimeout(xferTimer);
-      xfer.classList.toggle("open", notable);
-      if (notable && !active) {
-        xferTimer = window.setTimeout(() => xfer.classList.remove("open"), 4000);
+      const fresh = items.some((item) => {
+        if (!item.id || xferSeen.has(item.id)) {
+          return false;
+        }
+        if (item.status !== "active" && item.status !== "done" && item.status !== "error") {
+          return false;
+        }
+        xferSeen.add(item.id);
+        return true;
+      });
+      if (fresh && !xfer.classList.contains("open")) {
+        xfer.classList.add("open");
+        window.clearTimeout(xferTimer);
+        xferTimer = window.setTimeout(() => xfer.classList.remove("open"), 3000);
       }
       const count = items.filter((item) => item.status === "active").length;
       xferTab.textContent = count > 0 ? `${opts.transferLabel || "传输"} ${count}` : opts.transferLabel || "传输";
@@ -560,8 +570,7 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
     };
     layoutPicture = () => {
       const node = pictureNode();
-      const width = node instanceof HTMLCanvasElement ? node.width : node.naturalWidth || video.videoWidth;
-      const height = node instanceof HTMLCanvasElement ? node.height : node.naturalHeight || video.videoHeight;
+      const { width, height } = picturePixels(node);
       stage.classList.toggle("actual", actual);
       video.classList.toggle("actual", actual);
       shot.classList.toggle("actual", actual);
@@ -580,34 +589,14 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
         fitBtn.textContent = opts.fitLabel;
         return;
       }
-      const barH = doc.body.classList.contains("bar-away") ? 0 : 40;
-      let boxW = win.innerWidth || stage.clientWidth;
-      let boxH = Math.max(0, (win.innerHeight || 0) - barH) || stage.clientHeight;
-      if (stage.clientWidth > 0 && stage.clientWidth < boxW) {
-        boxW = stage.clientWidth;
-      }
-      if (stage.clientHeight > 0 && stage.clientHeight < boxH) {
-        boxH = stage.clientHeight;
-      }
-      const fit = fittedSize(boxW, boxH, width, height);
       node.style.position = "absolute";
-      if (!fit) {
-        node.style.left = "0";
-        node.style.top = "0";
-        node.style.width = "100%";
-        node.style.height = "100%";
-        node.style.maxWidth = "100%";
-        node.style.maxHeight = "100%";
-        node.style.objectFit = "contain";
-      } else {
-        node.style.left = `${fit.x}px`;
-        node.style.top = `${fit.y}px`;
-        node.style.width = `${fit.width}px`;
-        node.style.height = `${fit.height}px`;
-        node.style.maxWidth = "none";
-        node.style.maxHeight = "none";
-        node.style.objectFit = "fill";
-      }
+      node.style.left = "0";
+      node.style.top = "0";
+      node.style.width = "100%";
+      node.style.height = "100%";
+      node.style.maxWidth = "none";
+      node.style.maxHeight = "none";
+      node.style.objectFit = "contain";
       fitBtn.textContent = opts.actualLabel;
     };
     const applyFit = () => layoutPicture();
@@ -762,8 +751,8 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
       return;
     }
     row.classList.add("open");
-    const sub = row.querySelector(".sub");
-    if (!(sub instanceof HTMLElement)) {
+    const sub = row.querySelector(".sub") as HTMLElement | null;
+    if (!sub?.style) {
       return;
     }
     sub.style.left = "";
@@ -841,13 +830,17 @@ export function openRemoteSessionWindow(opts: Opts): RemoteSessionWindow | null 
 
   let moveAt = 0;
   const pointOf = (event: MouseEvent) => {
-    const node = event.currentTarget instanceof HTMLElement ? event.currentTarget : surface();
-    const box = node.getBoundingClientRect();
-    if (node.style.objectFit === "fill" || node.style.objectFit === "none") {
-      return elementPoint(box, event.clientX, event.clientY);
+    const current = event.currentTarget as HTMLElement | null;
+    const node = current && current.tagName && typeof current.getBoundingClientRect === "function" ? current : surface();
+    if (node.classList.contains("actual")) {
+      return elementPoint(node.getBoundingClientRect(), event.clientX, event.clientY);
     }
-    const width = node instanceof HTMLCanvasElement ? node.width || video.videoWidth : node instanceof HTMLImageElement ? node.naturalWidth || video.videoWidth : video.videoWidth;
-    const height = node instanceof HTMLCanvasElement ? node.height || video.videoHeight : node instanceof HTMLImageElement ? node.naturalHeight || video.videoHeight : video.videoHeight;
+    const { width, height } = picturePixels(node);
+    if (width <= 0 || height <= 0) {
+      return null;
+    }
+    const stageBox = stage.getBoundingClientRect();
+    const box = stageBox.width > 0 && stageBox.height > 0 ? stageBox : node.getBoundingClientRect();
     return videoPoint(box, width, height, event.clientX, event.clientY);
   };
   const sendPointer = (event: PointerEvent, kind: "move" | "down" | "up") => {

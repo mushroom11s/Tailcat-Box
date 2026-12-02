@@ -27,6 +27,43 @@ afterEach(() => {
 });
 
 describe("remote session window", () => {
+  it("treats the side bars as outside the desktop", () => {
+    const popup = fakePopup();
+    vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+    const onInput = vi.fn();
+    const handle = openRemoteSessionWindow({
+      title: "远程连接",
+      peer: "tc:desk",
+      stream: stream(),
+      controllingLabel: "正在控制",
+      path: { kind: "direct", label: "直连", quality: "720p" },
+      fitLabel: "适应窗口",
+      actualLabel: "原始大小",
+      fullscreenLabel: "全屏",
+      exitFullscreenLabel: "退出全屏",
+      endLabel: "结束",
+      onInput,
+      onEnd: vi.fn(),
+      onClosed: vi.fn(),
+    });
+    const canvas = popup.document.body.querySelector("canvas.shot");
+    const stage = popup.document.body.querySelector(".stage");
+    if (!(canvas instanceof HTMLCanvasElement) || !(stage instanceof HTMLElement) || !handle) {
+      throw new Error("missing picture");
+    }
+    canvas.width = 1600;
+    canvas.height = 1000;
+    canvas.style.display = "block";
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+    stage.getBoundingClientRect = () => rect(0, 40, 400, 100);
+    canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: 120, clientY: 40, bubbles: true }));
+    expect(onInput).toHaveBeenCalledWith(expect.objectContaining({ kind: "move", x: 0, y: 0 }));
+    onInput.mockClear();
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { clientX: 10, clientY: 40, bubbles: true }));
+    expect(onInput).not.toHaveBeenCalled();
+  });
+
   it("decodes the newest picture and drops the ones still waiting", () => {
     const img = document.createElement("img");
     const slot = { busy: false, pending: "" };
@@ -277,11 +314,16 @@ describe("remote session window", () => {
       onEnd: vi.fn(),
       onClosed: vi.fn(),
     });
+    vi.useFakeTimers();
     handle?.setTransfers([{ id: "1", name: "note.txt", offset: 4, size: 4, dir: "out", status: "done" }]);
     const bar = popup.document.body.querySelector(".bar");
     const xfer = bar?.querySelector(".xfer");
     const center = bar?.querySelector(".center");
     expect(xfer?.classList.contains("open")).toBe(true);
+    vi.advanceTimersByTime(3000);
+    expect(xfer?.classList.contains("open")).toBe(false);
+    handle?.setTransfers([{ id: "1", name: "note.txt", offset: 4, size: 4, dir: "out", status: "done" }]);
+    expect(xfer?.classList.contains("open")).toBe(false);
     expect(center).toBeTruthy();
     expect(xfer && center ? xfer.compareDocumentPosition(center) & Node.DOCUMENT_POSITION_FOLLOWING : 0).toBeTruthy();
     expect(popup.document.body.textContent).toContain("note.txt");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { encodeRemoteCode, extractRemoteTarget, isTrusted, parseRemoteCode, trustAddress, untrustAddress } from "./remoteDesk";
-import { elementPoint, fittedSize, nextRemoteQuality, pickRemoteQuality, videoPoint } from "./remoteMedia";
+import { elementPoint, fittedSize, nextRemoteQuality, picturePixels, pickRemoteQuality, videoPoint } from "./remoteMedia";
 
 describe("remote trust", () => {
   it("trusts one address without treating a saved recent address as trusted", () => {
@@ -61,6 +61,13 @@ describe("remote picture coordinates", () => {
     const box = { left: 0, top: 0, width: fit?.width ?? 0, height: fit?.height ?? 0 };
     expect(videoPoint(box, 1728, 1080, box.width / 2, box.height / 2)).toEqual({ x: 0.5, y: 0.5 });
     expect(videoPoint(box, 1728, 1080, 0, 0)).toEqual({ x: 0, y: 0 });
+  });
+
+  it("reads a popup canvas by its tag when it is not this window's canvas", () => {
+    const node = { tagName: "CANVAS", width: 1600, height: 1000 };
+    expect(node instanceof HTMLCanvasElement).toBe(false);
+    expect(picturePixels(node)).toEqual({ width: 1600, height: 1000 });
+    expect(picturePixels({ tagName: "IMG", naturalWidth: 800, naturalHeight: 500 })).toEqual({ width: 800, height: 500 });
   });
 
   it("maps a click across the picture element itself when that element is the screen", () => {

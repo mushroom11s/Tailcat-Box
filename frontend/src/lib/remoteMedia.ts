@@ -31,6 +31,30 @@ export function elementPoint(box: VideoBox, clientX: number, clientY: number): {
   return { x, y };
 }
 
+/** Bitmap size of a picture element.
+ * A remote window is a separate document, so instanceof HTMLCanvasElement is false there. */
+export function picturePixels(node: {
+  tagName?: string;
+  width?: number;
+  height?: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  videoWidth?: number;
+  videoHeight?: number;
+}): { width: number; height: number } {
+  const tag = String(node.tagName || "").toUpperCase();
+  if (tag === "CANVAS") {
+    return { width: node.width || 0, height: node.height || 0 };
+  }
+  if (tag === "IMG") {
+    return { width: node.naturalWidth || 0, height: node.naturalHeight || 0 };
+  }
+  if (tag === "VIDEO") {
+    return { width: node.videoWidth || 0, height: node.videoHeight || 0 };
+  }
+  return { width: 0, height: 0 };
+}
+
 /** Map a click onto the displayed picture. Letterboxed pixels are outside the screen. */
 export function videoPoint(
   box: VideoBox,
