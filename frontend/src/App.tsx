@@ -91,6 +91,24 @@ type Page = "miao" | "chat" | "tunnel" | "remote" | "export" | "settings";
 type Theme = "system" | "light" | "dark";
 
 const THEME_KEY = "tailcat-theme";
+const SIDEBAR_KEY = "tailcat-sidebar";
+type SidebarState = "open" | "hidden";
+
+function readSidebar(): SidebarState {
+  try {
+    const stored = localStorage.getItem(SIDEBAR_KEY);
+    if (stored === "hidden" || stored === "open") {
+      return stored;
+    }
+  } catch {
+    // Private mode still gets a default.
+  }
+  if (typeof window !== "undefined" && window.matchMedia?.("(max-width: 720px)").matches) {
+    return "hidden";
+  }
+  return "open";
+}
+
 const CHAT_KINDS = new Set(["room-ready", "peer", "message", "transfer", "discard"]);
 const TUNNEL_KINDS = new Set(["port_serve", "forward"]);
 
@@ -152,6 +170,20 @@ function AppShell() {
     setPage(step >= 2 ? "miao" : "chat");
   }, []);
   const [theme, setTheme] = useState<Theme>(() => readTheme());
+  const [sidebar, setSidebar] = useState<SidebarState>(() => readSidebar());
+
+  function toggleSidebar(): void {
+    setSidebar((current) => {
+      const next = current === "open" ? "hidden" : "open";
+      try {
+        localStorage.setItem(SIDEBAR_KEY, next);
+      } catch {
+        // Ignore quota / private-mode failures.
+      }
+      return next;
+    });
+  }
+
   const [nickname, setNickname] = useState(() => readNickname());
   const [remarks, setRemarks] = useState<RemarkMap>(() => readRemarks());
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -1311,8 +1343,18 @@ function AppShell() {
   }
 
   return (
-    <div className="shell">
+    <div className="shell" data-sidebar={sidebar}>
       <aside className="glass sidebar">
+        <button
+          type="button"
+          className="sidebar-toggle"
+          aria-label={t("hideSidebar")}
+          aria-expanded="true"
+          aria-controls="tailcat-sidebar-nav"
+          onClick={toggleSidebar}
+        >
+          <SidebarIcon />
+        </button>
         <div className="brand">
           <div className="brand-logo-row">
             <img className="brand-mark" src={iconUrl} alt="" />
@@ -1327,7 +1369,7 @@ function AppShell() {
             <p>{t("brandTagline")}</p>
           </div>
         </div>
-        <nav className="nav">
+        <nav className="nav" id="tailcat-sidebar-nav">
           <button
             type="button"
             className={`nav-btn ${page === "miao" ? "active" : ""}`}
@@ -1488,6 +1530,17 @@ function AppShell() {
         </div>
       </aside>
       <main ref={mainRef} className={`glass main${page === "remote" ? " is-remote" : ""}`}>
+        {sidebar === "hidden" ? (
+          <button
+            type="button"
+            className="sidebar-toggle sidebar-toggle-float"
+            aria-label={t("showSidebar")}
+            aria-expanded="false"
+            onClick={toggleSidebar}
+          >
+            <SidebarIcon />
+          </button>
+        ) : null}
         {page === "miao" ? (
           <MiaoPage />
         ) : page === "chat" ? (
@@ -1756,6 +1809,21 @@ function showUpdateBadge(status: UpdateStatus | null): boolean {
     return false;
   }
   return status.Status !== "error" && status.Status !== "unsupported";
+}
+
+function SidebarIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M5 5.5h14A1.5 1.5 0 0 1 20.5 7v10A1.5 1.5 0 0 1 19 18.5H5A1.5 1.5 0 0 1 3.5 17V7A1.5 1.5 0 0 1 5 5.5zM9.5 5.5v13"
+      />
+    </svg>
+  );
 }
 
 function NavGlyph({ name }: { name: "miao" | "chat" | "tunnel" | "remote" | "export" | "settings" }) {

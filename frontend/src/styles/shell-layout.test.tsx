@@ -13,6 +13,24 @@ afterEach(() => {
 });
 
 describe("shell scroll", () => {
+  it("lets people hide and show the sidebar", async () => {
+    localStorage.setItem("tailcat-locale", "en");
+    localStorage.setItem("tailcat-onboarding-seen", "1");
+    const user = userEvent.setup();
+    render(
+      <LocaleProvider>
+        <App />
+      </LocaleProvider>,
+    );
+
+    expect(document.querySelector(".shell")?.getAttribute("data-sidebar")).toBe("open");
+    expect(document.getElementById("tailcat-sidebar-nav")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    expect(document.querySelector(".shell")?.getAttribute("data-sidebar")).toBe("hidden");
+    await user.click(screen.getByRole("button", { name: "Show sidebar" }));
+    expect(document.querySelector(".shell")?.getAttribute("data-sidebar")).toBe("open");
+  });
+
   it("resets the main pane when switching pages", async () => {
     localStorage.setItem("tailcat-locale", "en");
     const user = userEvent.setup();
