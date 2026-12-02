@@ -26,7 +26,7 @@
 
 ---
 
-Tailcat Box (猫砂盆) is a desktop app for Windows, macOS, and Linux that connects two computers directly, wherever they are. Open the app, share a short `tc…` address or code, and you can talk, send files, reach each other's services, or open a remote shell, all from one window.
+Tailcat Box (猫砂盆) is a desktop app for Windows, macOS, and Linux that connects two computers directly, wherever they are. Open the app, share a short `tc…` address or code, and you can talk, send files, reach each other's services, control another computer's screen, or open a remote shell, all from one window.
 
 It is built on [Tailscale Tailcat](https://github.com/tailscale/tailcat): connections are brokered through public DERP relays and switch to a direct path when the network allows, so neither side needs a public IP, router configuration, or an account. Tailcat Box is for developers, IT helpers, and small teams who want a quick, private link between machines without setting up a VPN or relying on a cloud service to hold their files.
 
@@ -35,7 +35,7 @@ It is built on [Tailscale Tailcat](https://github.com/tailscale/tailcat): connec
 - **Reach your home or office network from anywhere**: publish a NAS dashboard, an admin page, or a dev server on a Tailcat address and open it from another network, with no public IP or router port forwarding.
 - **Show a work-in-progress site to colleagues or clients**: share your dev server's port and send the address; several people can connect at the same time through their own Tailcat Box while you keep coding.
 - **Send large files directly, without a cloud drive**: drop files into Mew Share and send the pickup code to one or more people, who download straight from your computer with no upload step or third-party storage.
-- **Help a family member or coworker remotely**: talk on a voice or video call, have them share their screen, and, if they allow it, open a shell on their machine over SSH to fix the problem.
+- **Help a family member or coworker remotely**: turn on remote control, send a code, and after they click **Allow** you can see their screen and use your keyboard and mouse. You can also talk on a voice or video call, or open a shell over SSH if they allow it.
 - **Keep a private conversation between two machines**: chat, voice notes, and calls travel between the two Tailcat Box apps through Tailcat, with no chat service account involved.
 - **Expose a device on your LAN to someone remote**: forward the web interface of a printer, IP camera, router, or embedded board on your local network so remote peers, several at once if needed, can reach it through your computer.
 
@@ -63,6 +63,13 @@ One-to-one rooms for text, files, and voice notes, with voice and video calls an
     </td>
   </tr>
 </table>
+
+### Remote control
+See the other computer's screen and drive it with your keyboard and mouse.
+- Turn on remote control and share a **temporary code** or a **lasting code**, or connect by pasting a code or scanning a QR code. A lasting code is bound to a saved key and stays the same after you turn it off and on
+- Devices are listed under **My devices**, **Connected to this computer**, and **Computers you have controlled**. An untrusted computer needs **Allow**; a trusted one can reconnect without another Allow and without picking a screen
+- Watch the screen at up to 1440p on a direct, low-latency link. The pointer stays aligned with the controlled computer, and **Controls** sets picture quality, frame rate, and mouse mode. The window shows whether the path is direct or relayed, and the latency
+- Copy text or files on one side and paste on the other. The controlled computer can disconnect without closing the control code; closing the control window, or quitting either app, ends the session
 
 ### Share files: Mew Share
 Peer-to-peer file sharing with a pickup code or QR code.
@@ -130,6 +137,7 @@ Linux builds require glibc 2.39 or later (Ubuntu 24.04+, Debian 13+, Fedora 40+)
 2. **Chat**: create a room on one side and send its address; the other side pastes or scans it and connects.
 3. **Files**: drop files into **Mew Share** and send the pickup code; the recipient enters it under **Download**.
 4. **Services**: in **Tunnel**, add a **Port serve** mapping (for example `8080`) and send the address; the peer adds a **Local forward** to it.
+5. **Remote**: on one computer, open **Remote** and turn on remote control, then send the code or QR; the other side pastes or scans it and clicks **Allow**.
 
 ## Documentation
 
@@ -157,7 +165,7 @@ Issues and pull requests are welcome. Please describe your OS, architecture, and
 
 ## Security
 
-Anyone who has a room address, Tunnel address, or pickup code can connect to it, so share them only with people you trust and stop them when you are done. Transport security is provided by [Tailcat](https://github.com/tailscale/tailcat), which encrypts tunnel traffic with WireGuard; see its documentation for details. Release binaries are unsigned; download them only from this repository.
+Anyone who has a room address, Tunnel address, pickup code, or remote-control code can connect to it, so share them only with people you trust and stop them when you are done. Transport security is provided by [Tailcat](https://github.com/tailscale/tailcat), which encrypts tunnel traffic with WireGuard; see its documentation for details. Release binaries are unsigned; download them only from this repository.
 
 To report a vulnerability, please do not post details publicly. Open an issue asking for a private contact channel and the maintainer will follow up.
 
