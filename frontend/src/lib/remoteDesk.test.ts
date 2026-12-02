@@ -24,9 +24,9 @@ describe("remote connection code", () => {
 });
 
 describe("remote picture quality", () => {
-  it("uses 1440p on a short direct path and 540p on a relay or a poor sample", () => {
-    expect(pickRemoteQuality({ path: "direct" }).id).toBe("1440p");
-    expect(pickRemoteQuality({ path: "direct", rttMs: 20, loss: 0.01 }).id).toBe("1440p");
+  it("uses 1080p on a direct path and 540p on a relay or a poor sample", () => {
+    expect(pickRemoteQuality({ path: "direct" }).id).toBe("1080p");
+    expect(pickRemoteQuality({ path: "direct", rttMs: 20, loss: 0.01 }).id).toBe("1080p");
     expect(pickRemoteQuality({ path: "checking" }).id).toBe("720p");
     expect(pickRemoteQuality({ path: "direct", rttMs: 120 }).id).toBe("1080p");
     expect(pickRemoteQuality({ path: "derp" }).id).toBe("540p");
@@ -41,7 +41,7 @@ describe("remote picture quality", () => {
     const held = nextRemoteQuality(dropped.quality, { path: "direct" }, dropped.goodStreak);
     expect(held.quality.id).toBe("540p");
     expect(held.goodStreak).toBe(1);
-    expect(nextRemoteQuality(held.quality, { path: "direct" }, held.goodStreak).quality.id).toBe("1440p");
+    expect(nextRemoteQuality(held.quality, { path: "direct" }, held.goodStreak).quality.id).toBe("1080p");
   });
 });
 

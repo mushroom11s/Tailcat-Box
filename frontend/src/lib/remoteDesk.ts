@@ -39,6 +39,10 @@ type RemoteApp = {
   SendRemoteFrame?: (jpeg: string) => Promise<void>;
   SendRemotePing?: (id: string) => Promise<void>;
   SendRemoteInput?: (input: RemoteInput) => Promise<void>;
+  SendRemoteKey?: (code: string, down: boolean, ctrl: boolean, alt: boolean) => Promise<void>;
+  SendRemoteSAS?: () => Promise<void> | void;
+  SetRemotePicture?: (id: string) => Promise<void>;
+  ArmRemoteKeys?: (on: boolean) => Promise<void> | void;
 };
 
 function goApp(): RemoteApp | null {
@@ -256,6 +260,33 @@ export async function sendRemoteInput(input: RemoteInput): Promise<void> {
   if (app?.SendRemoteInput) {
     await app.SendRemoteInput(input);
   }
+}
+
+export async function sendRemoteKey(code: string, down: boolean, ctrl: boolean, alt: boolean): Promise<void> {
+  const app = goApp();
+  if (!code) {
+    return;
+  }
+  if (app?.SendRemoteKey) {
+    await app.SendRemoteKey(code, down, ctrl, alt);
+    return;
+  }
+  await sendRemoteInput({ kind: "key", code, down });
+}
+
+export function armRemoteKeys(on: boolean): void {
+  const app = goApp();
+  void app?.ArmRemoteKeys?.(on);
+}
+
+export async function sendRemotePicture(id: string): Promise<void> {
+  const app = goApp();
+  await app?.SetRemotePicture?.(id);
+}
+
+export async function sendRemoteSAS(): Promise<void> {
+  const app = goApp();
+  await app?.SendRemoteSAS?.();
 }
 
 export function isRemoteEvent(ev: TailcatEvent): boolean {

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { LocaleProvider } from "../i18n";
 import { encodeRemoteCode } from "../lib/remoteDesk";
-import { forgetDevice, listShareDevices, rememberDevice, renameDevice, writeDeviceBook } from "../lib/remoteDevices";
+import { forgetDevice, listShareDevices, rememberDevice, renameDevice, writeDeviceBook, writeHistory } from "../lib/remoteDevices";
 import RemotePage from "./RemotePage";
 
 afterEach(() => {
@@ -111,6 +111,25 @@ describe("remote control", () => {
     expect(within(share).queryByRole("combobox", { name: "中继" })).toBeNull();
     expect(within(share).queryByRole("img", { name: "远程控制二维码" })).toBeNull();
     expect((toggle as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("hides trust for a saved device that only this computer has controlled", () => {
+    localStorage.setItem("tailcat-locale", "zh-CN");
+    writeDeviceBook("mine", [
+      { address: "tc:played", name: "", os: "", at: 2 },
+      { address: "tc:came", name: "", os: "", at: 1 },
+    ]);
+    writeDeviceBook("controlled", [{ address: "tc:played", name: "", os: "", at: 2 }]);
+    writeDeviceBook("visitors", [{ address: "tc:came", name: "", os: "", at: 1 }]);
+    writeHistory([{ address: "tc:played", name: "", os: "", at: 2, dir: "out" }]);
+    renderPage();
+    const mine = screen.getByRole("region", { name: "我的设备" });
+    const played = within(mine).getByText("tc:played").closest("article");
+    const came = within(mine).getByText("tc:came").closest("article");
+    expect(played).toBeTruthy();
+    expect(came).toBeTruthy();
+    expect(within(played as HTMLElement).queryByRole("button", { name: "信任" })).toBeNull();
+    expect(within(came as HTMLElement).getByRole("button", { name: "信任" })).toBeTruthy();
   });
 
   it("selects the first key for a lasting control code", async () => {
@@ -258,6 +277,20 @@ describe("remote control", () => {
     expect(within(mine).getByText("tc:guest")).toBeTruthy();
     expect(within(mine).getByDisplayValue("书房")).toBeTruthy();
     expect(within(visitors).queryByRole("button", { name: "保存至我的设备" })).toBeNull();
+    expect(within(visitors).queryByRole("button", { name: "连接" })).toBeNull();
+  });
+
+  it("shows connect on an incoming computer only when its control code is known", () => {
+    localStorage.setItem("tailcat-locale", "zh-CN");
+    const code = encodeRemoteCode("tc:guest", "abcd");
+    writeDeviceBook("visitors", [
+      { address: "tc:guest", name: "书房", os: "", at: 1, code },
+      { address: "tc:passer", name: "路过", os: "", at: 2 },
+    ]);
+    renderPage();
+    const visitors = screen.getByRole("region", { name: "连接此电脑" });
+    expect(within(visitors).getByRole("button", { name: "连接" })).toBeTruthy();
+    expect(within(visitors).getAllByRole("button", { name: "连接" })).toHaveLength(1);
   });
 
   it("moves off a lasting key once another feature is using it", async () => {

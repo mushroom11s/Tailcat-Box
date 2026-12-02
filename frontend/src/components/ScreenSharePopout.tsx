@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useI18n } from "../i18n";
+import ScreenDeskView from "./ScreenDeskView";
+import { useScreenDesk } from "../lib/screenDesk";
 import {
   layoutScreenPopout,
   screenPopoutChrome,
@@ -23,8 +25,9 @@ function clampPoint(point: { x: number; y: number }, window: Size, viewport: Siz
   };
 }
 
-export default function ScreenSharePopout({ stream, onClose }: { stream: MediaStream; onClose: () => void }) {
+export default function ScreenSharePopout({ stream, onClose }: { stream: MediaStream | null; onClose: () => void }) {
   const { t } = useI18n();
+  const desk = useScreenDesk();
   const frameRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const placed = useRef(false);
@@ -36,7 +39,7 @@ export default function ScreenSharePopout({ stream, onClose }: { stream: MediaSt
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) {
+    if (!video || !stream) {
       return;
     }
     const read = () => {
@@ -144,12 +147,16 @@ export default function ScreenSharePopout({ stream, onClose }: { stream: MediaSt
         </button>
       </div>
       <div className={bodyClass}>
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          style={layout.scale ? undefined : { width: layout.video.width, height: layout.video.height }}
-        />
+        {desk.frame ? (
+          <ScreenDeskView className="screen-desk screen-desk-fill" />
+        ) : (
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            style={layout.scale ? undefined : { width: layout.video.width, height: layout.video.height }}
+          />
+        )}
       </div>
       <button className="screen-popout-resize" type="button" aria-label={t("chatScreenResize")} onPointerDown={onResize} />
     </div>

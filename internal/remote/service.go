@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -10,6 +11,9 @@ import (
 
 	"github.com/mushroom11s/tailcat-box/internal/adapter"
 	"github.com/mushroom11s/tailcat-box/internal/chat"
+	"github.com/mushroom11s/tailcat-box/internal/deskcap"
+	"github.com/mushroom11s/tailcat-box/internal/hostbar"
+	"github.com/mushroom11s/tailcat-box/internal/sas"
 	"github.com/mushroom11s/tailcat-box/internal/session"
 	"github.com/mushroom11s/tailcat-box/internal/sysinfo"
 )
@@ -40,7 +44,34 @@ type Service struct {
 	inject Injector
 	side   *side
 	events chan adapter.Event
+	// picture is the newest JPEG waiting for the guest window.
+	// pictureHot means a flusher is already delivering it, so a newer
+	// frame replaces the payload instead of lining up behind it.
+	picture    string
+	pictureHot bool
+	// video and cursor are coalesced on their own, so a pointer move
+	// does not replace a picture that is still being handed to the window.
+	video     string
+	videoHot  bool
+	cursor    string
+	cursorHot bool
+	// lastPaste is the controlling computer's clipboard already delivered.
+	// The same text again is a normal Ctrl+V, so a copy made on the
+	// controlled computer can still be pasted there.
+	lastPaste   string
+	lastFiles   string
+	clipSending bool
+	ownText     string
+	ownFiles    string
+	suppressVUp bool
+	clipMu      sync.Mutex
+	clipFiles   map[string]*clipFileIn
+	clipBatches map[string]*clipBatch
 }
+
+// frameGrab is the live desktop. Tests replace it so a host session
+// does not open the real screen.
+var frameGrab = deskcap.MotionPicture
 
 type side struct {
 	role    string
@@ -62,13 +93,30 @@ type side struct {
 	cancel    context.CancelFunc
 	ready     chan string
 	frameBusy bool
-	pingBusy  bool
+	// pendingFrame is the newest picture that arrived while one was
+	// already on the wire. Older ones are discarded.
+	pendingFrame  []byte
+	videoBusy     bool
+	pendingVideo  *videoPacket
+	cursorBusy    bool
+	pendingCursor *cursorPacket
+	// deskRun means the capture loop is alive for this host session.
+	deskRun  bool
+	pingBusy bool
+	// inputBusy is a mouse move already on the wire. A newer move replaces
+	// pendingMove instead of waiting behind the one that is still sending.
+	inputBusy   bool
+	pendingMove *Input
 	// accepted means this visit was allowed. A trusted computer allows at
 	// once, before the path back to it can carry the answer, so a later
 	// hello from the same visit is answered again.
 	accepted   bool
 	allowBusy  bool
 	allowFails int
+	// picture is the guest's capture choice. Empty follows the link.
+	picture string
+	// lastSeen is the last sign that the other computer is still there.
+	lastSeen time.Time
 }
 
 func New(ad adapter.ChatAdapter) *Service {
@@ -118,9 +166,13 @@ func (s *Service) StartHost(keyJSON, token string, forever bool) (View, error) {
 		current.addr = addr
 		current.code = EncodeCode(addr, current.token)
 	}
+	hosting := s.side == current
 	view := s.viewLocked()
 	s.mu.Unlock()
 	s.publish(view)
+	if hosting {
+		s.startDesk(current)
+	}
 	return view, nil
 }
 
@@ -288,6 +340,7 @@ func (s *Service) deliverAllow(current *side) error {
 	current.state = "live"
 	current.err = ""
 	current.allowFails = 0
+	current.lastSeen = time.Now()
 	view := current.view()
 	s.mu.Unlock()
 	s.publish(view)
@@ -312,7 +365,10 @@ func (s *Service) Deny() error {
 }
 
 func (s *Service) End() {
+	DisarmKeys()
 	s.mu.Lock()
+	s.lastPaste = ""
+	s.suppressVUp = false
 	current := s.side
 	if current == nil || s.side != current {
 		s.mu.Unlock()
@@ -326,29 +382,54 @@ func (s *Service) End() {
 	attempt := current.attempt
 	cancel := current.cancel
 	s.mu.Unlock()
-	// The button must clear before the peer is told. sendTo retries for many
-	// seconds when the other computer is already gone.
 	s.publish(view)
-	go s.closeAfterNotice(room, peer, attempt, cancel)
-}
-
-func (s *Service) closeAfterNotice(room adapter.Room, peer, attempt string, cancel context.CancelFunc) {
-	if room != nil && peer != "" && attempt != "" {
-		frame, err := chat.Pack(map[string]any{"type": "remote-end", "attempt": attempt}, nil)
-		if err == nil {
-			if sender, ok := room.(adapter.PeerSender); ok {
-				ctx, cancelSend := context.WithTimeout(context.Background(), 1200*time.Millisecond)
-				_ = sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
-				cancelSend()
-			}
-		}
-	}
+	notifyRemoteEnd(room, peer, attempt)
 	if cancel != nil {
 		cancel()
 	}
 	if room != nil {
 		_ = room.Close()
 	}
+}
+
+// Release drops the computer that is connected. The controlled computer keeps
+// the same control code and goes back to waiting for the next one.
+func (s *Service) Release() {
+	DisarmKeys()
+	s.mu.Lock()
+	current := s.side
+	if current == nil {
+		s.mu.Unlock()
+		return
+	}
+	if current.role != "host" {
+		s.mu.Unlock()
+		s.End()
+		return
+	}
+	room := current.room
+	peer := current.peer
+	attempt := current.attempt
+	s.mu.Unlock()
+	notifyRemoteEnd(room, peer, attempt)
+	s.returnToListen("")
+}
+
+func notifyRemoteEnd(room adapter.Room, peer, attempt string) {
+	if room == nil || peer == "" || attempt == "" {
+		return
+	}
+	frame, err := chat.Pack(map[string]any{"type": "remote-end", "attempt": attempt}, nil)
+	if err != nil {
+		return
+	}
+	sender, ok := room.(adapter.PeerSender)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	defer cancel()
+	_ = sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
 }
 
 func (s *Service) SendSignal(metaJSON string) error {
@@ -380,7 +461,47 @@ func (s *Service) SendInput(in Input) error {
 		s.mu.Unlock()
 		return fmt.Errorf("the remote session is not live")
 	}
+	if in.Kind == "move" {
+		if current.inputBusy {
+			copied := in
+			current.pendingMove = &copied
+			s.mu.Unlock()
+			return nil
+		}
+		current.inputBusy = true
+		s.mu.Unlock()
+		go s.pumpMove(current, in)
+		return nil
+	}
 	s.mu.Unlock()
+	return s.sendInput(current, in)
+}
+
+// pumpMove sends the latest pointer position. Moves that arrive while one
+// is still leaving are collapsed, so the cursor does not replay a queue.
+func (s *Service) pumpMove(current *side, in Input) {
+	for {
+		_ = s.sendInput(current, in)
+		s.mu.Lock()
+		if s.side != current {
+			current.inputBusy = false
+			current.pendingMove = nil
+			s.mu.Unlock()
+			return
+		}
+		next := current.pendingMove
+		current.pendingMove = nil
+		if next == nil {
+			current.inputBusy = false
+			s.mu.Unlock()
+			return
+		}
+		in = *next
+		s.mu.Unlock()
+	}
+}
+
+func (s *Service) sendInput(current *side, in Input) error {
 	payload := map[string]any{"type": "remote-input", "kind": in.Kind}
 	switch in.Kind {
 	case "move":
@@ -394,19 +515,163 @@ func (s *Service) SendInput(in Input) error {
 		payload["code"] = in.Code
 		payload["down"] = in.Down
 	}
-	return s.send(current, payload)
+	if current == nil || current.room == nil || current.peer == "" {
+		return fmt.Errorf("no peer")
+	}
+	return sendOnce(current.room, current.peer, payload)
+}
+
+// HandleKey forwards one key. Ctrl+V or Cmd+V pastes text copied on this
+// computer into the controlled computer when that text is new.
+func (s *Service) HandleKey(code string, down, ctrl, alt bool) error {
+	if !down && code == "KeyV" {
+		s.mu.Lock()
+		skip := s.suppressVUp
+		s.suppressVUp = false
+		s.mu.Unlock()
+		if skip {
+			return nil
+		}
+	}
+	if down && code == "KeyV" && ctrl && !alt {
+		files, ferr := readClipboardFiles()
+		if ferr == nil && len(files) > 0 {
+			sig := clipSig(files)
+			s.mu.Lock()
+			same := sig == s.lastFiles
+			sending := s.clipSending
+			if !same && !sending {
+				s.lastFiles = sig
+				s.clipSending = true
+				s.suppressVUp = true
+			}
+			s.mu.Unlock()
+			if same && !sending {
+				return s.SendInput(Input{Kind: "key", Code: code, Down: down})
+			}
+			if !same && !sending {
+				go func() {
+					s.sendClipboardFiles(files, true)
+					s.mu.Lock()
+					s.clipSending = false
+					s.mu.Unlock()
+				}()
+			}
+			return nil
+		}
+		text, err := readClipboardText()
+		if err == nil && text != "" {
+			if len(text) > 256*1024 {
+				text = text[:256*1024]
+			}
+			s.mu.Lock()
+			same := text == s.lastPaste
+			if !same {
+				s.lastPaste = text
+				s.suppressVUp = true
+			}
+			s.mu.Unlock()
+			if !same {
+				return s.sendPaste(text, true)
+			}
+		}
+	}
+	return s.SendInput(Input{Kind: "key", Code: code, Down: down})
+}
+
+func (s *Service) sendPaste(text string, hold bool) error {
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "guest" || current.state != "live" || current.peer == "" || current.room == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("the remote session is not live")
+	}
+	room := current.room
+	peer := current.peer
+	s.mu.Unlock()
+	return sendOnce(room, peer, map[string]any{"type": "remote-paste", "text": text, "hold": hold})
+}
+
+// SetPicture asks the controlled computer to capture at a chosen size.
+// auto follows the link: direct is 1440p and anything else is 720p.
+func (s *Service) SetPicture(id string) error {
+	choice, ok := normalizePicture(id)
+	if !ok {
+		return fmt.Errorf("unknown picture")
+	}
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "guest" || current.state != "live" || current.peer == "" || current.room == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("the remote session is not live")
+	}
+	room := current.room
+	peer := current.peer
+	s.mu.Unlock()
+	sent := choice
+	if sent == "" {
+		sent = "auto"
+	}
+	return sendOnce(room, peer, map[string]any{"type": "remote-quality", "id": sent})
+}
+
+func normalizePicture(id string) (string, bool) {
+	switch id {
+	case "", "auto":
+		return "", true
+	case "540p", "720p", "1080p", "1440p":
+		return id, true
+	default:
+		return "", false
+	}
+}
+
+func pictureSize(id, path string) (int, int) {
+	switch id {
+	case "540p":
+		return 960, 540
+	case "720p":
+		return 1280, 720
+	case "1080p":
+		return 1920, 1080
+	case "1440p":
+		return 2560, 1440
+	}
+	if path == adapter.PathDirect {
+		return 2560, 1440
+	}
+	return 1280, 720
 }
 
 // SendFrame delivers one desktop JPEG to the computer that is watching.
-// A frame already on the way is dropped so the picture never queues ahead of the mouse.
+// A frame already on the way is replaced by this one, so the picture never
+// queues ahead of the mouse.
 func (s *Service) SendFrame(jpeg string) {
 	jpeg = strings.TrimSpace(jpeg)
 	if jpeg == "" || len(jpeg) > 1_500_000 {
 		return
 	}
+	raw, err := base64.StdEncoding.DecodeString(jpeg)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	s.enqueueFrame(raw)
+}
+
+func (s *Service) enqueueFrame(raw []byte) {
+	if len(raw) == 0 || len(raw) > 800_000 {
+		return
+	}
 	s.mu.Lock()
 	current := s.side
-	if current == nil || current.role != "host" || current.state != "live" || current.peer == "" || current.room == nil || current.frameBusy {
+	if current == nil || current.role != "host" || current.state != "live" || current.peer == "" || current.room == nil {
+		s.mu.Unlock()
+		return
+	}
+	copied := make([]byte, len(raw))
+	copy(copied, raw)
+	if current.frameBusy {
+		current.pendingFrame = copied
 		s.mu.Unlock()
 		return
 	}
@@ -414,25 +679,327 @@ func (s *Service) SendFrame(jpeg string) {
 	peer := current.peer
 	room := current.room
 	s.mu.Unlock()
-	go func() {
-		defer func() {
-			s.mu.Lock()
-			if s.side == current {
-				current.frameBusy = false
-			}
+	go s.writeFrames(current, room, peer, copied)
+}
+
+func (s *Service) writeFrames(current *side, room adapter.Room, peer string, raw []byte) {
+	for {
+		s.emitFrame(room, peer, raw)
+		s.mu.Lock()
+		if s.side != current || current.state != "live" || current.peer == "" || current.room == nil {
+			current.frameBusy = false
+			current.pendingFrame = nil
 			s.mu.Unlock()
-		}()
-		frame, err := chat.Pack(map[string]any{"type": "remote-frame", "jpeg": jpeg}, nil)
-		if err != nil {
 			return
 		}
-		sender, ok := room.(adapter.PeerSender)
-		if !ok {
+		next := current.pendingFrame
+		current.pendingFrame = nil
+		if next == nil {
+			current.frameBusy = false
+			s.mu.Unlock()
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
-		cancel()
+		raw = next
+		peer = current.peer
+		room = current.room
+		s.mu.Unlock()
+	}
+}
+
+func (s *Service) emitFrame(room adapter.Room, peer string, raw []byte) {
+	payload := base64.StdEncoding.EncodeToString(raw)
+	frame, err := chat.Pack(map[string]any{"type": "remote-frame", "jpeg": payload}, nil)
+	if err != nil {
+		return
+	}
+	sendRemote(room, peer, frame)
+}
+
+type videoPacket struct {
+	key  bool
+	w    int
+	h    int
+	name string
+	desc []byte
+	data []byte
+}
+
+type cursorPacket struct {
+	x       float64
+	y       float64
+	visible bool
+	w       int
+	h       int
+	hx      int
+	hy      int
+	png     []byte
+}
+
+func (s *Service) enqueueVideo(pic deskcap.Picture) {
+	if len(pic.Data) == 0 || len(pic.Data) > 1_500_000 {
+		return
+	}
+	pkt := &videoPacket{
+		key: pic.Key, w: pic.W, h: pic.H, name: pic.Name,
+		data: append([]byte(nil), pic.Data...),
+	}
+	if pic.Key && len(pic.Desc) > 0 {
+		pkt.desc = append([]byte(nil), pic.Desc...)
+	}
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "host" || current.state != "live" || current.peer == "" || current.room == nil {
+		s.mu.Unlock()
+		return
+	}
+	if current.videoBusy {
+		current.pendingVideo = pkt
+		s.mu.Unlock()
+		return
+	}
+	current.videoBusy = true
+	peer := current.peer
+	room := current.room
+	s.mu.Unlock()
+	go s.writeVideo(current, room, peer, pkt)
+}
+
+func (s *Service) writeVideo(current *side, room adapter.Room, peer string, pkt *videoPacket) {
+	for {
+		s.emitVideo(room, peer, pkt)
+		s.mu.Lock()
+		if s.side != current || current.state != "live" || current.peer == "" || current.room == nil {
+			current.videoBusy = false
+			current.pendingVideo = nil
+			s.mu.Unlock()
+			return
+		}
+		next := current.pendingVideo
+		current.pendingVideo = nil
+		if next == nil {
+			current.videoBusy = false
+			s.mu.Unlock()
+			return
+		}
+		pkt = next
+		peer = current.peer
+		room = current.room
+		s.mu.Unlock()
+	}
+}
+
+func (s *Service) emitVideo(room adapter.Room, peer string, pkt *videoPacket) {
+	meta := map[string]any{
+		"type": "remote-video",
+		"key":  pkt.key,
+		"w":    pkt.w,
+		"h":    pkt.h,
+	}
+	if pkt.name != "" {
+		meta["codec"] = pkt.name
+	}
+	if len(pkt.desc) > 0 {
+		meta["desc"] = base64.StdEncoding.EncodeToString(pkt.desc)
+	}
+	frame, err := chat.Pack(meta, pkt.data)
+	if err != nil {
+		return
+	}
+	sendRemote(room, peer, frame)
+}
+
+func (s *Service) enqueueCursor(pic deskcap.Picture) {
+	pkt := &cursorPacket{
+		x: pic.CursorX, y: pic.CursorY, visible: pic.CursorVisible,
+		w: pic.CursorW, h: pic.CursorH, hx: pic.CursorHotX, hy: pic.CursorHotY,
+	}
+	if len(pic.CursorPNG) > 0 && len(pic.CursorPNG) <= 256_000 {
+		pkt.png = append([]byte(nil), pic.CursorPNG...)
+	}
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "host" || current.state != "live" || current.peer == "" || current.room == nil {
+		s.mu.Unlock()
+		return
+	}
+	if current.cursorBusy {
+		current.pendingCursor = pkt
+		s.mu.Unlock()
+		return
+	}
+	current.cursorBusy = true
+	peer := current.peer
+	room := current.room
+	s.mu.Unlock()
+	go s.writeCursor(current, room, peer, pkt)
+}
+
+func (s *Service) writeCursor(current *side, room adapter.Room, peer string, pkt *cursorPacket) {
+	for {
+		s.emitCursor(room, peer, pkt)
+		s.mu.Lock()
+		if s.side != current || current.state != "live" || current.peer == "" || current.room == nil {
+			current.cursorBusy = false
+			current.pendingCursor = nil
+			s.mu.Unlock()
+			return
+		}
+		next := current.pendingCursor
+		current.pendingCursor = nil
+		if next == nil {
+			current.cursorBusy = false
+			s.mu.Unlock()
+			return
+		}
+		pkt = next
+		peer = current.peer
+		room = current.room
+		s.mu.Unlock()
+	}
+}
+
+func (s *Service) emitCursor(room adapter.Room, peer string, pkt *cursorPacket) {
+	meta := map[string]any{
+		"type":    "remote-cursor",
+		"x":       pkt.x,
+		"y":       pkt.y,
+		"visible": pkt.visible,
+		"w":       pkt.w,
+		"h":       pkt.h,
+		"hx":      pkt.hx,
+		"hy":      pkt.hy,
+	}
+	frame, err := chat.Pack(meta, pkt.png)
+	if err != nil {
+		return
+	}
+	sendRemote(room, peer, frame)
+}
+
+func sendRemote(room adapter.Room, peer string, frame []byte) {
+	sender, ok := room.(adapter.PeerSender)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	_ = sender.SendEnvelopeTo(ctx, peer, portRemote, frame)
+	cancel()
+}
+
+func (s *Service) startDesk(current *side) {
+	s.mu.Lock()
+	if current == nil || current.deskRun || current.role != "host" || current.ctx == nil {
+		s.mu.Unlock()
+		return
+	}
+	current.deskRun = true
+	s.mu.Unlock()
+	go s.deskLoop(current)
+}
+
+func (s *Service) deskLoop(current *side) {
+	defer func() {
+		s.mu.Lock()
+		if s.side == current {
+			current.deskRun = false
+		}
+		s.mu.Unlock()
+	}()
+	timer := time.NewTimer(time.Millisecond)
+	defer timer.Stop()
+	wasLive := false
+	var barGen int
+	defer func() {
+		if barGen != 0 {
+			hostbar.Hide(barGen)
+		}
+	}()
+	for {
+		select {
+		case <-current.ctx.Done():
+			return
+		case <-timer.C:
+		}
+		s.mu.Lock()
+		if s.side != current {
+			s.mu.Unlock()
+			return
+		}
+		live := current.role == "host" && current.state == "live" && current.peer != "" && current.room != nil
+		path := current.path
+		picture := current.picture
+		seen := current.lastSeen
+		s.mu.Unlock()
+		if live && !seen.IsZero() && time.Since(seen) > 8*time.Second {
+			s.Release()
+			live = false
+		}
+		wait := 50 * time.Millisecond
+		if live {
+			if !wasLive {
+				deskcap.ResetMotion()
+				barGen = hostbar.Show(func() { s.Release() })
+				go s.watchHostClipboard(current)
+			}
+			w, h := pictureSize(picture, path)
+			started := time.Now()
+			pic, err := frameGrab(w, h)
+			if err == nil && len(pic.Data) > 0 {
+				if pic.Codec == "h264" {
+					s.enqueueVideo(pic)
+				} else {
+					s.enqueueFrame(pic.Data)
+				}
+			}
+			if err == nil && pic.CursorOn {
+				s.enqueueCursor(pic)
+			}
+			wait = paceWait(time.Since(started))
+		} else if wasLive {
+			deskcap.Release()
+			if barGen != 0 {
+				hostbar.Hide(barGen)
+				barGen = 0
+			}
+		}
+		wasLive = live
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(wait)
+	}
+}
+
+// paceWait is the pause after a grab. A fast encode runs at 60 fps. A slow
+// one keeps the period near 30 fps instead of adding another full gap.
+func paceWait(elapsed time.Duration) time.Duration {
+	target := 33 * time.Millisecond
+	if elapsed < 12*time.Millisecond {
+		target = 16 * time.Millisecond
+	}
+	wait := target - elapsed
+	if wait < time.Millisecond {
+		return time.Millisecond
+	}
+	return wait
+}
+
+// SendSAS asks the controlled Windows computer to open the secure attention screen.
+func (s *Service) SendSAS() {
+	s.mu.Lock()
+	current := s.side
+	if current == nil || current.role != "guest" || current.state != "live" || current.peer == "" || current.room == nil {
+		s.mu.Unlock()
+		return
+	}
+	room := current.room
+	peer := current.peer
+	s.mu.Unlock()
+	go func() {
+		_ = sendOnce(room, peer, map[string]any{"type": "remote-sas"})
 	}()
 }
 
@@ -573,7 +1140,7 @@ func (s *Service) onFrame(current *side, frame []byte) {
 		return
 	}
 	s.mu.Unlock()
-	meta, _, err := chat.Unpack(frame)
+	meta, payload, err := chat.Unpack(frame)
 	if err != nil {
 		return
 	}
@@ -649,6 +1216,7 @@ func (s *Service) onFrame(current *side, frame []byte) {
 			return
 		}
 		current.state = "live"
+		current.lastSeen = time.Now()
 		if os, ok := meta["os"].(string); ok {
 			current.peerOS = strings.TrimSpace(os)
 		}
@@ -674,6 +1242,20 @@ func (s *Service) onFrame(current *side, frame []byte) {
 		s.finishSide(current, "")
 	case "remote-input":
 		s.applyRemote(current, meta)
+	case "remote-paste":
+		s.applyPaste(current, meta)
+	case "remote-quality":
+		s.applyPicture(current, meta)
+	case "remote-clip":
+		s.applyClip(current, meta)
+	case "remote-clip-file":
+		if current.state == "live" {
+			s.takeClipFile(current, meta, payload)
+		}
+	case "remote-sas":
+		if current.role == "host" && current.state == "live" {
+			go sas.Trigger()
+		}
 	case "remote-ping":
 		if current.role != "host" || current.state != "live" {
 			return
@@ -683,6 +1265,7 @@ func (s *Service) onFrame(current *side, frame []byte) {
 		if id == "" || len(id) > 64 || current.room == nil || current.peer == "" {
 			return
 		}
+		s.markSeen(current)
 		room := current.room
 		peer := current.peer
 		go func() {
@@ -706,13 +1289,88 @@ func (s *Service) onFrame(current *side, frame []byte) {
 		if jpeg == "" {
 			return
 		}
-		s.emit(adapter.Event{SessionID: "remote", Kind: "remote-frame", Data: jpeg})
+		s.emitPicture(current, jpeg)
+	case "remote-video":
+		if current.role != "guest" || current.state != "live" || len(payload) == 0 {
+			return
+		}
+		body, err := videoEventJSON(meta, payload)
+		if err != nil {
+			return
+		}
+		s.emitCoalesced(current, &s.video, &s.videoHot, "remote-video", body)
+	case "remote-cursor":
+		if current.role != "guest" || current.state != "live" {
+			return
+		}
+		body, err := cursorEventJSON(meta, payload)
+		if err != nil {
+			return
+		}
+		s.emitCoalesced(current, &s.cursor, &s.cursorHot, "remote-cursor", body)
 	case "rtc-offer", "rtc-answer", "rtc-hangup":
 		raw, ok := chat.RawMeta(frame)
 		if ok {
 			s.emit(adapter.Event{SessionID: "remote", Kind: "remote-signal", Data: string(raw)})
 		}
 	}
+}
+
+func (s *Service) applyPaste(current *side, meta map[string]any) {
+	text, _ := meta["text"].(string)
+	if text == "" || len(text) > 256*1024 {
+		return
+	}
+	hold, _ := meta["hold"].(bool)
+	s.mu.Lock()
+	if s.side != current || current.role != "host" || current.state != "live" {
+		s.mu.Unlock()
+		return
+	}
+	inject := s.inject
+	if inject == nil {
+		inject = openInjector()
+		s.inject = inject
+	}
+	s.mu.Unlock()
+	s.mu.Lock()
+	s.ownText = text
+	s.mu.Unlock()
+	if err := writeClipboardText(text); err != nil {
+		return
+	}
+	pressPaste(inject, hold)
+}
+
+func (s *Service) applyPicture(current *side, meta map[string]any) {
+	if current.role != "host" || current.state != "live" {
+		return
+	}
+	id, _ := meta["id"].(string)
+	choice, ok := normalizePicture(id)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	if s.side == current {
+		current.picture = choice
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) applyClip(current *side, meta map[string]any) {
+	if current.role != "guest" || current.state != "live" {
+		return
+	}
+	text, _ := meta["text"].(string)
+	if text == "" || len(text) > 256*1024 {
+		return
+	}
+	s.mu.Lock()
+	s.lastPaste = text
+	s.ownText = text
+	s.mu.Unlock()
+	_ = writeClipboardText(text)
 }
 
 func (s *Service) applyRemote(current *side, meta map[string]any) {
@@ -903,6 +1561,14 @@ func (s *Service) returnToListen(errText string) {
 	s.publish(view)
 }
 
+func (s *Service) markSeen(current *side) {
+	s.mu.Lock()
+	if s.side == current {
+		current.lastSeen = time.Now()
+	}
+	s.mu.Unlock()
+}
+
 func (s *Service) sameAttempt(current *side, meta map[string]any) bool {
 	got, _ := meta["attempt"].(string)
 	s.mu.Lock()
@@ -921,10 +1587,13 @@ func (s *Service) finish(errText string) {
 }
 
 func (s *Service) finishSide(current *side, errText string) {
+	DisarmKeys()
 	if current == nil {
 		return
 	}
 	s.mu.Lock()
+	s.lastPaste = ""
+	s.suppressVUp = false
 	if s.side != current {
 		s.mu.Unlock()
 		return
@@ -980,6 +1649,116 @@ func (s *Service) emit(ev adapter.Event) {
 	select {
 	case s.events <- ev:
 	default:
+	}
+}
+
+// emitPicture keeps only the newest JPEG for the guest window.
+// A queue of older pictures is what makes a low ping still feel late.
+func (s *Service) emitPicture(current *side, jpeg string) {
+	s.emitCoalesced(current, &s.picture, &s.pictureHot, "remote-frame", jpeg)
+}
+
+func videoEventJSON(meta map[string]any, payload []byte) (string, error) {
+	key, _ := meta["key"].(bool)
+	codec, _ := meta["codec"].(string)
+	desc, _ := meta["desc"].(string)
+	ev := map[string]any{
+		"key":  key,
+		"w":    numberField(meta["w"]),
+		"h":    numberField(meta["h"]),
+		"data": base64.StdEncoding.EncodeToString(payload),
+	}
+	if codec != "" {
+		ev["codec"] = codec
+	}
+	if desc != "" {
+		ev["desc"] = desc
+	}
+	body, err := json.Marshal(ev)
+	if err != nil {
+		return "", err
+	}
+	return string(body), nil
+}
+
+func cursorEventJSON(meta map[string]any, payload []byte) (string, error) {
+	ev := map[string]any{
+		"x":       floatField(meta["x"]),
+		"y":       floatField(meta["y"]),
+		"visible": meta["visible"] == true,
+		"w":       numberField(meta["w"]),
+		"h":       numberField(meta["h"]),
+		"hx":      numberField(meta["hx"]),
+		"hy":      numberField(meta["hy"]),
+	}
+	if len(payload) > 0 {
+		ev["png"] = base64.StdEncoding.EncodeToString(payload)
+	}
+	body, err := json.Marshal(ev)
+	if err != nil {
+		return "", err
+	}
+	return string(body), nil
+}
+
+func numberField(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case json.Number:
+		i, _ := n.Int64()
+		return int(i)
+	default:
+		return 0
+	}
+}
+
+func floatField(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	default:
+		return 0
+	}
+}
+
+func (s *Service) emitCoalesced(current *side, slot *string, hot *bool, kind, data string) {
+	s.mu.Lock()
+	*slot = data
+	start := !*hot
+	*hot = true
+	s.mu.Unlock()
+	if start {
+		go s.flushCoalesced(current, slot, hot, kind)
+	}
+}
+
+func (s *Service) flushCoalesced(current *side, slot *string, hot *bool, kind string) {
+	for {
+		s.mu.Lock()
+		data := *slot
+		*slot = ""
+		if data == "" || s.side != current {
+			*hot = false
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+		ev := adapter.Event{SessionID: "remote", Kind: adapter.EventKind(kind), Data: data}
+		select {
+		case <-current.ctx.Done():
+			s.mu.Lock()
+			*hot = false
+			*slot = ""
+			s.mu.Unlock()
+			return
+		case s.events <- ev:
+		}
 	}
 }
 

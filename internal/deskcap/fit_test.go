@@ -6,6 +6,29 @@ import (
 	"testing"
 )
 
+func TestFrameSizeFitsInsideTheBudget(t *testing.T) {
+	w, h := frameSize(3840, 2160, 1920, 1080)
+	if w != 1920 || h != 1080 {
+		t.Fatalf("got %d x %d", w, h)
+	}
+	w, h = frameSize(800, 600, 1920, 1080)
+	if w != 800 || h != 600 {
+		t.Fatalf("upscaled to %d x %d", w, h)
+	}
+}
+
+func TestSampleHashChangesWhenAPixelChanges(t *testing.T) {
+	a := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	b := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	if sampleHash(a) != sampleHash(a) {
+		t.Fatal("hash was not stable")
+	}
+	b.Pix[0] = 255
+	if sampleHash(a) == sampleHash(b) {
+		t.Fatal("a changed pixel was ignored")
+	}
+}
+
 func TestFitAveragesABlockInsteadOfPickingOnePixel(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	src.SetRGBA(0, 0, color.RGBA{R: 0, A: 255})

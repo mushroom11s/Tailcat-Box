@@ -1,5 +1,4 @@
 import { callUnsupportedError, iceServers, screenUnavailableError } from "./liveCall";
-import { sendRemoteFrame } from "./remoteDesk";
 
 export type VideoBox = { left: number; top: number; width: number; height: number };
 
@@ -42,10 +41,10 @@ export type RemoteQuality = {
 };
 
 const QUALITY: Record<RemoteQuality["id"], RemoteQuality> = {
-  "1440p": { id: "1440p", width: 2560, height: 1440, frameRate: 10, maxBitrate: 12_000_000 },
-  "1080p": { id: "1080p", width: 1920, height: 1080, frameRate: 15, maxBitrate: 8_000_000 },
-  "720p": { id: "720p", width: 1280, height: 720, frameRate: 12, maxBitrate: 3_000_000 },
-  "540p": { id: "540p", width: 960, height: 540, frameRate: 8, maxBitrate: 1_200_000 },
+  "1440p": { id: "1440p", width: 2560, height: 1440, frameRate: 12, maxBitrate: 6_000_000 },
+  "1080p": { id: "1080p", width: 1920, height: 1080, frameRate: 20, maxBitrate: 4_000_000 },
+  "720p": { id: "720p", width: 1280, height: 720, frameRate: 24, maxBitrate: 2_000_000 },
+  "540p": { id: "540p", width: 960, height: 540, frameRate: 15, maxBitrate: 900_000 },
 };
 
 const QUALITY_RANK: Record<RemoteQuality["id"], number> = { "540p": 0, "720p": 1, "1080p": 2, "1440p": 3 };
@@ -56,16 +55,14 @@ export type NetworkSample = {
   loss?: number;
 };
 
-/** Choose a capture size from the Tailcat path and recent call stats. */
+/** Choose a capture size from the Tailcat path and recent call stats.
+ * A short ping is not a wide pipe. 1080p at a steady rate stays usable;
+ * a 1440p frame is large enough to miss the next tick and make the pointer late. */
 export function pickRemoteQuality(sample: NetworkSample): RemoteQuality {
   const poor = sample.path === "derp" || (sample.rttMs != null && sample.rttMs >= 180) || (sample.loss != null && sample.loss >= 0.08);
-  const sharp = sample.path === "direct" && (sample.rttMs == null || sample.rttMs < 100) && (sample.loss == null || sample.loss < 0.02);
   const good = sample.path === "direct" && (sample.rttMs == null || sample.rttMs < 180) && (sample.loss == null || sample.loss < 0.02);
   if (poor) {
     return QUALITY["540p"];
-  }
-  if (sharp) {
-    return QUALITY["1440p"];
   }
   if (good) {
     return QUALITY["1080p"];
@@ -114,7 +111,7 @@ export function createRemoteMedia(
   let quality: RemoteQuality | null = null;
   let goodStreak = 0;
   let statsTimer = 0;
-  let frameSent = 0;
+  let deskBusy = false;
 
   function close(): void {
     deskGen += 1;
@@ -139,54 +136,40 @@ export function createRemoteMedia(
     onStream(null);
   }
 
-  function scheduleDesk(gen: number, fps: number): void {
+  function scheduleDesk(_gen: number, _fps: number): void {
     if (deskTimer) {
       window.clearInterval(deskTimer);
+      deskTimer = 0;
     }
-    const wait = Math.max(50, Math.round(1000 / Math.max(1, fps)));
-    deskTimer = window.setInterval(() => {
-      void drawDesk(gen).catch(() => undefined);
-    }, wait);
+    // The host process grabs the desktop, skips an unchanged picture, and
+    // sends the newest frame while the next grab is already running.
+    // A timer here would capture the screen a second time and wait the
+    // whole round trip out before the next one.
   }
 
   async function drawDesk(gen: number): Promise<void> {
-    if (gen !== deskGen || !deskCanvas || !deskCtx || !captureDesk) {
+    if (gen !== deskGen || deskBusy || !deskCanvas || !captureDesk) {
       return;
     }
-    const size = quality ?? QUALITY["1080p"];
-    if (deskCanvas.width !== size.width || deskCanvas.height !== size.height) {
-      deskCanvas.width = size.width;
-      deskCanvas.height = size.height;
-    }
-    const b64 = await captureDesk(deskCanvas.width, deskCanvas.height);
-    if (gen !== deskGen || !deskCtx || !deskCanvas) {
-      return;
-    }
-    if (!b64) {
-      throw new Error(screenUnavailableError);
-    }
-    const now = Date.now();
-    if (now-frameSent >= 120) {
-      frameSent = now;
-      void sendRemoteFrame(b64);
-    }
-    const img = new Image();
-    img.src = `data:image/jpeg;base64,${b64}`;
-    if (typeof img.decode === "function") {
-      await img.decode();
-    }
-    if (gen !== deskGen || !deskCtx || !deskCanvas) {
-      return;
-    }
-    deskCtx.drawImage(img, 0, 0, deskCanvas.width, deskCanvas.height);
-    const track = deskTrack;
-    const canvas = deskCanvas;
-    if (track?.requestFrame && canvas) {
-      window.requestAnimationFrame(() => {
-        if (deskCanvas === canvas) {
-          track.requestFrame?.();
-        }
-      });
+    deskBusy = true;
+    try {
+      const size = quality ?? QUALITY["1080p"];
+      if (deskCanvas.width !== size.width || deskCanvas.height !== size.height) {
+        deskCanvas.width = size.width;
+        deskCanvas.height = size.height;
+      }
+      const b64 = await captureDesk(deskCanvas.width, deskCanvas.height);
+      if (gen !== deskGen) {
+        return;
+      }
+      if (!b64) {
+        throw new Error(screenUnavailableError);
+      }
+      // The host process sends the picture. This call only proves the
+      // desktop can be read and gives the hidden canvas a frame.
+      deskTrack?.requestFrame?.();
+    } finally {
+      deskBusy = false;
     }
   }
 

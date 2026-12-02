@@ -1,4 +1,4 @@
-Unicode true
+﻿Unicode true
 
 ####
 ## Please note: Template replacements don't work in this file. They are provided with default defines like
@@ -63,6 +63,9 @@ ManifestDPIAware true
 
 !insertmacro MUI_PAGE_WELCOME # Welcome to the installer page.
 # !insertmacro MUI_PAGE_LICENSE "resources\eula.txt" # Adds a EULA page to the installer
+# One checkbox on the folder page. Not a components page.
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW TailcatDirShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE TailcatDirLeave
 !insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
 !insertmacro MUI_PAGE_INSTFILES # Installing page.
 !insertmacro MUI_PAGE_FINISH # Finished installation page.
@@ -70,6 +73,14 @@ ManifestDPIAware true
 !insertmacro MUI_UNPAGE_INSTFILES # Uinstalling page
 
 !insertmacro MUI_LANGUAGE "English" # Set the Language of the installer
+!insertmacro MUI_LANGUAGE "SimpChinese"
+
+LangString TAILCAT_AUTOSTART_NAME ${LANG_ENGLISH} "Launch at login"
+LangString TAILCAT_AUTOSTART_NAME ${LANG_SIMPCHINESE} "开机自动启动"
+
+!define TAILCAT_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define TAILCAT_RUN_VALUE "Tailcat Box"
+!define TAILCAT_RUN_LEGACY "Tailcat"
 
 ## The following two statements can be used to sign the installer and the uninstaller. The path to the binaries are provided in %1
 #!uninstfinalize 'signtool --file "%1"'
@@ -118,7 +129,19 @@ ShowInstDetails show # This will always show the installation details.
     ${EndIf}
 !macroend
 
+Var AutostartCheckbox
+Var AutostartState
+
 Function .onInit
+   # Chinese Windows gets the Chinese installer; everyone else stays in English.
+   System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
+   IntOp $0 $0 & 0x3FF
+   ${If} $0 = 4
+       StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+   ${Else}
+       StrCpy $LANGUAGE ${LANG_ENGLISH}
+   ${EndIf}
+
    !insertmacro wails.checkArchitecture
 
    # Upgrades go to the folder of the existing install. An explicit /D=
@@ -136,6 +159,73 @@ Function .onInit
            StrCpy $INSTDIR $R0
        ${EndIf}
    ${EndIf}
+
+   # An upgrade keeps a login entry that is already there. A new install leaves
+   # the box clear, matching the app's own default. Silent installs never show
+   # the checkbox, so this value is what they keep.
+   StrCpy $AutostartState 0
+   SetRegView 64
+   ReadRegStr $R0 HKCU "${TAILCAT_RUN_KEY}" "${TAILCAT_RUN_VALUE}"
+   ${If} $R0 == ""
+       ReadRegStr $R0 HKCU "${TAILCAT_RUN_KEY}" "${TAILCAT_RUN_LEGACY}"
+   ${EndIf}
+   ${If} $R0 != ""
+       StrCpy $AutostartState 1
+   ${EndIf}
+FunctionEnd
+
+Function TailcatDirShow
+    ${If} $AutostartCheckbox != ""
+        Return
+    ${EndIf}
+    FindWindow $R0 "#32770" "" $HWNDPARENT
+    GetDlgItem $R1 $R0 1023
+    ${If} $R1 == 0
+        Return
+    ${EndIf}
+    System::Alloc 16
+    Pop $R3
+    System::Call "user32::GetWindowRect(p $R1, p $R3)"
+    System::Call "*$R3(i .r4, i .r5, i .r8, i .r7)"
+    System::Free $R3
+    IntOp $7 $7 - $5
+    ${If} $7 < 16
+        StrCpy $7 22
+    ${EndIf}
+    System::Alloc 8
+    Pop $R3
+    System::Call "*$R3(i r4, i r5)"
+    System::Call "user32::ScreenToClient(p $R0, p $R3)"
+    System::Call "*$R3(i .r4, i .r5)"
+    System::Free $R3
+    System::Alloc 16
+    Pop $R3
+    System::Call "user32::GetClientRect(p $R0, p $R3)"
+    System::Call "*$R3(i .r8, i .r9, i .r6, i .r9)"
+    System::Free $R3
+    IntOp $6 $6 - $4
+    IntOp $6 $6 - 12
+    ${If} $6 < 120
+        StrCpy $6 260
+    ${EndIf}
+    ; Where the "space required" line was. One checkbox, same font as the page.
+    System::Call 'user32::CreateWindowEx(i 0, w "BUTTON", w "$(TAILCAT_AUTOSTART_NAME)", i 0x50010003, i r4, i r5, i r6, i r7, p $R0, i 1200, p 0, p 0) p.s'
+    Pop $AutostartCheckbox
+    ${If} $AutostartCheckbox == 0
+        Return
+    ${EndIf}
+    GetDlgItem $R2 $R0 1024
+    ShowWindow $R1 0
+    ShowWindow $R2 0
+    SendMessage $R0 0x0031 0 0 $R8
+    SendMessage $AutostartCheckbox 0x0030 $R8 1
+    SendMessage $AutostartCheckbox 0x00F1 $AutostartState 0
+FunctionEnd
+
+Function TailcatDirLeave
+    ${If} $AutostartCheckbox != ""
+        SendMessage $AutostartCheckbox 0x00F0 0 0 $AutostartState
+    ${EndIf}
 FunctionEnd
 
 # Finish-page "Run" checkbox. The installer runs elevated, so launching the
@@ -171,6 +261,29 @@ Section
     # wails.writeUninstaller left the 64-bit registry view selected; the
     # uninstaller's wails.deleteUninstaller removes the whole key.
     WriteRegStr ${TAILCAT_UNINST_ROOT} "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
+
+    # Same HKCU Run value the app writes for Settings → Launch at login.
+    # The 64-bit app does not read the 32-bit registry view.
+    SetRegView 64
+    ${If} $AutostartState == 1
+        WriteRegStr HKCU "${TAILCAT_RUN_KEY}" "${TAILCAT_RUN_VALUE}" '"$INSTDIR\${PRODUCT_EXECUTABLE}"'
+        DeleteRegValue HKCU "${TAILCAT_RUN_KEY}" "${TAILCAT_RUN_LEGACY}"
+    ${Else}
+        ; /S never shows the checkbox. Leave an existing login entry alone.
+        ${IfNot} ${Silent}
+            DeleteRegValue HKCU "${TAILCAT_RUN_KEY}" "${TAILCAT_RUN_VALUE}"
+            DeleteRegValue HKCU "${TAILCAT_RUN_KEY}" "${TAILCAT_RUN_LEGACY}"
+        ${EndIf}
+    ${EndIf}
+
+    ; Windows only lets a service send Ctrl+Alt+Del. Recreate it so an
+    ; upgrade follows the new install folder.
+    ExecWait '$SYSDIR\sc.exe stop TailcatBoxSAS'
+    Sleep 300
+    ExecWait '$SYSDIR\sc.exe delete TailcatBoxSAS'
+    ExecWait '$SYSDIR\sc.exe create TailcatBoxSAS binPath= "$\"$INSTDIR\${PRODUCT_EXECUTABLE}$\" --sas-service" start= auto DisplayName= "Tailcat Box"'
+    ExecWait '$SYSDIR\sc.exe description TailcatBoxSAS "Sends Ctrl+Alt+Del while this computer is being controlled."'
+    ExecWait '$SYSDIR\sc.exe start TailcatBoxSAS'
 SectionEnd
 
 Section "uninstall"
@@ -182,6 +295,14 @@ Section "uninstall"
 
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
+
+    ExecWait '$SYSDIR\sc.exe stop TailcatBoxSAS'
+    Sleep 300
+    ExecWait '$SYSDIR\sc.exe delete TailcatBoxSAS'
+
+    SetRegView 64
+    DeleteRegValue HKCU "${TAILCAT_RUN_KEY}" "${TAILCAT_RUN_VALUE}"
+    DeleteRegValue HKCU "${TAILCAT_RUN_KEY}" "${TAILCAT_RUN_LEGACY}"
 
     !insertmacro wails.unassociateFiles
     !insertmacro wails.unassociateCustomProtocols

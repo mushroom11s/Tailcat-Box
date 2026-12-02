@@ -1,13 +1,24 @@
 package remote
 
 import (
+	"context"
 	"encoding/json"
+	"os"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/mushroom11s/tailcat-box/internal/adapter"
 	"github.com/mushroom11s/tailcat-box/internal/chat"
+	"github.com/mushroom11s/tailcat-box/internal/deskcap"
+	"github.com/mushroom11s/tailcat-box/internal/hostbar"
 )
+
+func TestMain(m *testing.M) {
+	frameGrab = func(int, int) (deskcap.Picture, error) { return deskcap.Picture{}, nil }
+	hostbar.Enabled = false
+	os.Exit(m.Run())
+}
 
 type tape struct {
 	moves   [][2]float64
@@ -305,4 +316,135 @@ func waitUntil(t *testing.T, ready func() bool) {
 
 func hasPrefix(value, prefix string) bool {
 	return len(value) >= len(prefix) && value[:len(prefix)] == prefix
+}
+
+type holdRoom struct {
+	mu      sync.Mutex
+	sent    int
+	last    []byte
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *holdRoom) SessionID() string    { return "hold" }
+func (h *holdRoom) Address() string      { return "tc:hold" }
+func (h *holdRoom) SetPeer(string) error { return nil }
+func (h *holdRoom) SendEnvelope(ctx context.Context, port uint16, frame []byte) error {
+	return h.SendEnvelopeTo(ctx, "tc:peer", port, frame)
+}
+func (h *holdRoom) Events() <-chan adapter.ChatEvent {
+	ch := make(chan adapter.ChatEvent)
+	close(ch)
+	return ch
+}
+func (h *holdRoom) WatchPeerPath(context.Context, string) <-chan adapter.PeerPath {
+	ch := make(chan adapter.PeerPath)
+	close(ch)
+	return ch
+}
+func (h *holdRoom) Close() error { return nil }
+func (h *holdRoom) SendEnvelopeTo(_ context.Context, _ string, _ uint16, frame []byte) error {
+	h.mu.Lock()
+	h.sent++
+	n := h.sent
+	h.last = append([]byte(nil), frame...)
+	h.mu.Unlock()
+	if n == 1 {
+		close(h.entered)
+		<-h.release
+	}
+	return nil
+}
+
+func TestEnqueueSendsOnlyTheNewestWaitingFrame(t *testing.T) {
+	hold := &holdRoom{entered: make(chan struct{}), release: make(chan struct{})}
+	svc := New(adapter.NewFake())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	current := &side{role: "host", state: "live", peer: "tc:peer", room: hold, ctx: ctx}
+	svc.mu.Lock()
+	svc.side = current
+	svc.mu.Unlock()
+	svc.enqueueFrame([]byte{1})
+	select {
+	case <-hold.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first frame did not start")
+	}
+	svc.enqueueFrame([]byte{2})
+	svc.enqueueFrame([]byte{3})
+	close(hold.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		svc.mu.Lock()
+		busy := current.frameBusy
+		svc.mu.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	hold.mu.Lock()
+	n := hold.sent
+	hold.mu.Unlock()
+	if n != 2 {
+		t.Fatalf("sent %d frames, want the one in flight and the newest", n)
+	}
+}
+
+func TestVideoPacketCarriesTheEncodedBytes(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	hold := &holdRoom{entered: make(chan struct{}), release: release}
+	svc := New(adapter.NewFake())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	current := &side{role: "host", state: "live", peer: "tc:peer", room: hold, ctx: ctx}
+	svc.mu.Lock()
+	svc.side = current
+	svc.mu.Unlock()
+	raw := []byte{0, 0, 0, 1, 0x65, 0x88}
+	svc.enqueueVideo(deskcap.Picture{
+		Codec: "h264", Key: true, W: 64, H: 64, Name: "avc1.42001E",
+		Desc: []byte{1, 0x42, 0, 0x1e}, Data: raw,
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		hold.mu.Lock()
+		n := hold.sent
+		hold.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	hold.mu.Lock()
+	frame := append([]byte(nil), hold.last...)
+	hold.mu.Unlock()
+	meta, payload, err := chat.Unpack(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta["type"] != "remote-video" || meta["codec"] != "avc1.42001E" || meta["key"] != true {
+		t.Fatalf("meta %#v", meta)
+	}
+	if string(payload) != string(raw) {
+		t.Fatalf("payload %x", payload)
+	}
+	body, err := videoEventJSON(meta, payload)
+	if err != nil || !hasPrefix(body, `{"codec":"avc1.42001E"`) {
+		t.Fatalf("event %s %v", body, err)
+	}
+}
+
+func TestPaceWaitSpeedsUpWhenTheGrabIsFast(t *testing.T) {
+	if got := paceWait(5 * time.Millisecond); got != 11*time.Millisecond {
+		t.Fatalf("fast = %s", got)
+	}
+	if got := paceWait(20 * time.Millisecond); got != 13*time.Millisecond {
+		t.Fatalf("steady = %s", got)
+	}
+	if got := paceWait(40 * time.Millisecond); got != time.Millisecond {
+		t.Fatalf("slow = %s", got)
+	}
 }

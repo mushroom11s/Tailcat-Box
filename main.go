@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mushroom11s/tailcat-box/internal/linuxwebview"
+	"github.com/mushroom11s/tailcat-box/internal/sas"
 	"github.com/mushroom11s/tailcat-box/internal/screenwin"
 	"github.com/mushroom11s/tailcat-box/internal/sshterm"
 	"github.com/mushroom11s/tailcat-box/internal/tray"
@@ -30,6 +31,9 @@ var assets embed.FS
 var appIcon []byte
 
 func main() {
+	if sas.HandleArgs(os.Args[1:]) {
+		return
+	}
 	if sshterm.HandleArgs(os.Args[1:]) {
 		return
 	}
@@ -53,9 +57,10 @@ func main() {
 		Height:    720,
 		MinWidth:  1024,
 		MinHeight: 680,
-		// Closing hides the window when a tray icon can bring it back. A Linux
-		// desktop without a tray host quits instead.
-		HideWindowOnClose: tray.Available(),
+		// macOS hides on the red button itself. Windows routes the close through
+		// OnBeforeClose so the remote window can close before the app hides.
+		HideWindowOnClose: tray.Available() && goruntime.GOOS != "windows",
+		OnBeforeClose:     app.beforeClose,
 		// macOS draws this in the system menu bar. Windows and Linux would
 		// draw it as a second bar under the native title, so it stays unset.
 		Menu: app.startupApplicationMenu(),
