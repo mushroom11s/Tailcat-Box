@@ -327,8 +327,9 @@ func (a *App) ExportRelayShare() (string, error) {
 	return dest, nil
 }
 
-// ImportRelayShare reads a relay file and starts using the fastest node in it.
-// An empty path means the dialog was cancelled.
+// ImportRelayShare reads a relay file, drops the sender's speed-test numbers,
+// and measures the relays again on this computer. An empty path means the
+// dialog was cancelled.
 func (a *App) ImportRelayShare() (string, error) {
 	if a.ctx == nil {
 		return "", fmt.Errorf("file picker requires a running window")
@@ -376,15 +377,50 @@ func (a *App) acceptRelayShare(raw string, notify bool) error {
 	if err := a.derp.ImportShare([]byte(raw)); err != nil {
 		return err
 	}
-	if id := derpscan.FastestRegion(a.derp.Status()); id != 0 {
-		if err := a.useDERPRegion(id); err != nil {
-			return err
-		}
-	}
 	if notify {
 		st := a.DERPStatus()
 		a.emitDERP(derpEvent{Type: "shared", Status: &st})
+		// The chat event loop must not wait on the probes.
+		go func() { _ = a.measureImportedRelays() }()
+		return nil
 	}
+	return a.measureImportedRelays()
+}
+
+// measureImportedRelays times the relays just imported and switches to the
+// fastest one that answers. Numbers from the file are not used.
+func (a *App) measureImportedRelays() error {
+	if a.derp == nil {
+		return nil
+	}
+	parent := a.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
+	defer cancel()
+	st, err := a.derp.ProbeSaved(ctx)
+	if err != nil {
+		return nil
+	}
+	id := 0
+	best := 0
+	for _, c := range st.Candidates {
+		if c.LatencyMS <= 0 {
+			continue
+		}
+		if id == 0 || c.LatencyMS < best {
+			id, best = c.RegionID, c.LatencyMS
+		}
+	}
+	if id == 0 {
+		return nil
+	}
+	if err := a.useDERPRegion(id); err != nil {
+		return err
+	}
+	next := a.DERPStatus()
+	a.emitDERP(derpEvent{Type: "status", Status: &next})
 	return nil
 }
 

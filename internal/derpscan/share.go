@@ -16,17 +16,27 @@ const (
 	MaxShareBytes = 512 << 10
 )
 
+// shareCandidate is one relay in a shared file. Latency is left out:
+// it was measured on the sender's network and is meaningless elsewhere.
+type shareCandidate struct {
+	RegionID int    `json:"regionId"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+}
+
 // Share is a scanned relay list another Tailcat Box can import
 // without spending search-engine quota.
 type Share struct {
 	V          int              `json:"v"`
 	Kind       string           `json:"kind"`
 	ScannedAt  time.Time        `json:"scannedAt"`
-	Candidates []Candidate      `json:"candidates"`
+	Candidates []shareCandidate `json:"candidates"`
 	Map        *tailcfg.DERPMap `json:"map"`
 }
 
-// ExportShare serialises the healthy scanned relays. It omits search keys.
+// ExportShare serialises the healthy scanned relays. It omits search keys
+// and the local speed-test results.
 func (m *Manager) ExportShare() ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -34,14 +44,21 @@ func (m *Manager) ExportShare() ([]byte, error) {
 		return nil, fmt.Errorf("no relays to share")
 	}
 	ok := map[int]bool{}
+	cands := make([]shareCandidate, 0, len(m.c.Candidates))
 	for _, c := range m.c.Candidates {
 		ok[c.RegionID] = true
+		cands = append(cands, shareCandidate{
+			RegionID: c.RegionID,
+			Name:     c.Name,
+			Host:     c.Host,
+			Port:     c.Port,
+		})
 	}
 	doc := Share{
 		V:          shareVersion,
 		Kind:       shareKind,
 		ScannedAt:  m.c.ScannedAt,
-		Candidates: append([]Candidate{}, m.c.Candidates...),
+		Candidates: cands,
 		Map:        KeepRegions(m.c.Map, ok),
 	}
 	body, err := json.MarshalIndent(doc, "", "  ")
@@ -55,6 +72,7 @@ func (m *Manager) ExportShare() ([]byte, error) {
 }
 
 // ImportShare replaces the local scanned list with one from another device.
+// Speed-test numbers in the file are ignored; the receiver measures again.
 func (m *Manager) ImportShare(raw []byte) error {
 	if len(raw) == 0 || len(raw) > MaxShareBytes {
 		return fmt.Errorf("not a relay share")
@@ -77,14 +95,14 @@ func (m *Manager) ImportShare(raw []byte) error {
 		if host == "" || c.Port <= 0 || c.Port > 65535 {
 			continue
 		}
-		if c.LatencyMS < 0 {
-			c.LatencyMS = 0
-		}
-		c.Host = host
-		c.Name = strings.TrimSpace(c.Name)
 		seen[c.RegionID] = true
 		ok[c.RegionID] = true
-		cands = append(cands, c)
+		cands = append(cands, Candidate{
+			RegionID: c.RegionID,
+			Name:     strings.TrimSpace(c.Name),
+			Host:     host,
+			Port:     c.Port,
+		})
 	}
 	if len(cands) == 0 {
 		return fmt.Errorf("relay share is empty")
@@ -102,21 +120,4 @@ func (m *Manager) ImportShare(raw []byte) error {
 	m.save()
 	m.changed()
 	return nil
-}
-
-// FastestRegion is the lowest positive latency in st, or the first candidate.
-func FastestRegion(st Status) int {
-	bestID, bestMS := 0, 0
-	for _, c := range st.Candidates {
-		if c.LatencyMS <= 0 {
-			continue
-		}
-		if bestID == 0 || c.LatencyMS < bestMS {
-			bestID, bestMS = c.RegionID, c.LatencyMS
-		}
-	}
-	if bestID == 0 && len(st.Candidates) > 0 {
-		return st.Candidates[0].RegionID
-	}
-	return bestID
 }
