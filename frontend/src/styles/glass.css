@@ -306,6 +306,11 @@ body {
   display: none;
 }
 
+/* Float sits at left:14 / 28px wide; pad clears it plus a 14px gap before titles. */
+.shell[data-sidebar="hidden"] > .main.glass {
+  padding-left: 56px;
+}
+
 .sidebar-toggle {
   appearance: none;
   border: 0;
@@ -340,8 +345,8 @@ body {
 
 .sidebar-toggle-float {
   position: absolute;
-  top: 16px;
-  left: 16px;
+  top: 14px;
+  left: 14px;
   z-index: 5;
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
