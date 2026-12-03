@@ -44,6 +44,8 @@ export const zhCN = {
   navKeys: "密钥与地址",
   navSettings: "设置",
   navExport: "导出配置",
+  hideSidebar: "隐藏侧栏",
+  showSidebar: "显示侧栏",
   fallbackChip: "网页预览（模拟）",
   theme: "主题",
   themeSystem: "跟随系统",

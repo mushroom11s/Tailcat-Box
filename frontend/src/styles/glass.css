@@ -2,34 +2,46 @@
   color-scheme: light;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
   --mono: "SF Mono", ui-monospace, "Cascadia Code", "PingFang SC", "Microsoft YaHei", Menlo, monospace;
+  --font-size-caption: 11px;
+  --font-size-secondary: 12px;
+  --font-size-body: 13px;
+  --font-size-control: 14px;
+  --font-size-title: 17px;
+  --font-size-display: 22px;
+  --control-min: 28px;
+  --focus-ring: 2px solid var(--accent);
+  --focus-offset: 2px;
   --radius: 20px;
   --radius-sm: 12px;
-  --blur: 40px;
-  --saturate: 185%;
+  --blur: 24px;
+  --saturate: 140%;
   --shadow: 0 18px 50px rgba(55, 40, 110, 0.14);
-  --glass-bg: rgba(255, 255, 255, 0.46);
-  --glass-bg-strong: rgba(255, 255, 255, 0.72);
+  --glass-bg: rgba(255, 255, 255, 0.62);
+  --glass-bg-strong: rgba(255, 255, 255, 0.86);
   --glass-border: rgba(255, 255, 255, 0.72);
   --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 0 0 1px rgba(255, 255, 255, 0.28);
   --specular: rgba(255, 255, 255, 0.92);
-  --hairline: rgba(70, 50, 120, 0.12);
-  --inset-bg: rgba(255, 255, 255, 0.55);
+  --hairline: rgba(70, 50, 120, 0.16);
+  --inset-bg: rgba(255, 255, 255, 0.72);
   --window-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(244, 240, 255, 0.34));
   --sidebar-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.38), rgba(255, 255, 255, 0.12));
+  --content-bg: rgba(247, 246, 251, 0.92);
   --icon-bg: rgba(62, 42, 120, 0.08);
   --icon-bg-hover: rgba(62, 42, 120, 0.14);
-  --glow: #6d5efc;
+  --glow: #5b4ef2;
   --glow-ink: #3c2db8;
-  --bubble-in: rgba(255, 255, 255, 0.66);
-  --bubble-out: rgba(47, 116, 240, 0.82);
+  --bubble-in: rgba(255, 255, 255, 0.88);
+  --bubble-out: #0b5ed7;
   --text: #1c1830;
-  --muted: rgba(28, 24, 48, 0.62);
-  --faint: rgba(28, 24, 48, 0.42);
-  --accent: #0a74e8;
-  --accent-hover: #2b8bff;
+  --muted: #4e4a63;
+  --faint: #6a6580;
+  --accent: #0b5ed7;
+  --accent-hover: #0d6ad6;
+  --accent-fill: #0b5ed7;
+  --accent-fill-hover: #0d6ad6;
   --danger: #d70015;
-  --ok: #1f8a45;
-  --warn: #d15a00;
+  --ok: #18733c;
+  --warn: #b04a00;
   --app-bg:
     radial-gradient(980px 640px at -8% -12%, #c5d6ff 0%, transparent 56%),
     radial-gradient(860px 620px at 108% -8%, #e4c8ff 0%, transparent 52%),
@@ -40,32 +52,36 @@
   --scrollbar-thumb: rgba(40, 30, 70, 0.22);
   --scrollbar-thumb-hover: rgba(40, 30, 70, 0.38);
   --popover-bg: rgba(252, 251, 255, 0.96);
-  --popover-border: rgba(70, 50, 120, 0.1);
+  --popover-border: rgba(70, 50, 120, 0.16);
 }
+
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --glass-bg: rgba(22, 18, 48, 0.46);
-    --glass-bg-strong: rgba(40, 32, 74, 0.68);
+    --glass-bg: rgba(22, 18, 48, 0.62);
+    --glass-bg-strong: rgba(40, 32, 74, 0.86);
     --glass-border: rgba(255, 255, 255, 0.16);
     --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.04);
     --specular: rgba(255, 255, 255, 0.34);
-    --hairline: rgba(255, 255, 255, 0.1);
-    --inset-bg: rgba(8, 6, 24, 0.35);
-    --window-bg: linear-gradient(180deg, rgba(28, 22, 62, 0.72), rgba(12, 14, 36, 0.78));
+    --hairline: rgba(255, 255, 255, 0.16);
+    --inset-bg: rgba(8, 6, 24, 0.55);
+    --window-bg: linear-gradient(180deg, rgba(28, 22, 62, 0.92), rgba(12, 14, 36, 0.96));
     --sidebar-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
+    --content-bg: rgba(20, 18, 44, 0.92);
     --icon-bg: rgba(255, 255, 255, 0.08);
     --icon-bg-hover: rgba(255, 255, 255, 0.16);
-    --glow: #8b7cff;
+    --glow: #5b4ef2;
     --glow-ink: #efeaff;
-    --bubble-in: rgba(24, 22, 48, 0.62);
-    --bubble-out: rgba(70, 124, 245, 0.5);
+    --bubble-in: rgba(28, 24, 56, 0.88);
+    --bubble-out: #0b5ed7;
     --text: #f4f2fb;
-    --muted: rgba(232, 228, 248, 0.64);
-    --faint: rgba(232, 228, 248, 0.4);
+    --muted: #c9c4dc;
+    --faint: #a8a3be;
     --accent: #4c8dff;
     --accent-hover: #78a8ff;
+    --accent-fill: #0b5ed7;
+    --accent-fill-hover: #1470e0;
     --danger: #ff453a;
     --ok: #30d158;
     --warn: #ff9f0a;
@@ -78,45 +94,48 @@
     --scrollbar-thumb: rgba(232, 228, 248, 0.28);
     --scrollbar-thumb-hover: rgba(232, 228, 248, 0.46);
     --popover-bg: rgba(38, 32, 68, 0.96);
-    --popover-border: rgba(255, 255, 255, 0.12);
+    --popover-border: rgba(255, 255, 255, 0.16);
   }
 }
 
 :root[data-theme="dark"] {
-  color-scheme: dark;
-  --glass-bg: rgba(22, 18, 48, 0.46);
-  --glass-bg-strong: rgba(40, 32, 74, 0.68);
-  --glass-border: rgba(255, 255, 255, 0.16);
-  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.04);
-  --specular: rgba(255, 255, 255, 0.34);
-  --hairline: rgba(255, 255, 255, 0.1);
-  --inset-bg: rgba(8, 6, 24, 0.35);
-  --window-bg: linear-gradient(180deg, rgba(28, 22, 62, 0.72), rgba(12, 14, 36, 0.78));
-  --sidebar-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
-  --icon-bg: rgba(255, 255, 255, 0.08);
-  --icon-bg-hover: rgba(255, 255, 255, 0.16);
-  --glow: #8b7cff;
-  --glow-ink: #efeaff;
-  --bubble-in: rgba(24, 22, 48, 0.62);
-  --bubble-out: rgba(70, 124, 245, 0.5);
-  --text: #f4f2fb;
-  --muted: rgba(232, 228, 248, 0.64);
-  --faint: rgba(232, 228, 248, 0.4);
-  --accent: #4c8dff;
-  --accent-hover: #78a8ff;
-  --danger: #ff453a;
-  --ok: #30d158;
-  --warn: #ff9f0a;
-  --shadow: 0 18px 50px rgba(0, 0, 0, 0.42);
-  --app-bg:
-    radial-gradient(1100px 720px at -12% -18%, #3d2d86 0%, transparent 56%),
-    radial-gradient(900px 640px at 112% -12%, #1a3f8e 0%, transparent 52%),
-    radial-gradient(820px 540px at 70% 120%, #2a184f 0%, transparent 48%),
-    linear-gradient(180deg, #14122c 0%, #0c1022 58%, #16122e 100%);
-  --scrollbar-thumb: rgba(232, 228, 248, 0.28);
-  --scrollbar-thumb-hover: rgba(232, 228, 248, 0.46);
-  --popover-bg: rgba(38, 32, 68, 0.96);
-  --popover-border: rgba(255, 255, 255, 0.12);
+    color-scheme: dark;
+    --glass-bg: rgba(22, 18, 48, 0.62);
+    --glass-bg-strong: rgba(40, 32, 74, 0.86);
+    --glass-border: rgba(255, 255, 255, 0.16);
+    --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --specular: rgba(255, 255, 255, 0.34);
+    --hairline: rgba(255, 255, 255, 0.16);
+    --inset-bg: rgba(8, 6, 24, 0.55);
+    --window-bg: linear-gradient(180deg, rgba(28, 22, 62, 0.92), rgba(12, 14, 36, 0.96));
+    --sidebar-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
+    --content-bg: rgba(20, 18, 44, 0.92);
+    --icon-bg: rgba(255, 255, 255, 0.08);
+    --icon-bg-hover: rgba(255, 255, 255, 0.16);
+    --glow: #5b4ef2;
+    --glow-ink: #efeaff;
+    --bubble-in: rgba(28, 24, 56, 0.88);
+    --bubble-out: #0b5ed7;
+    --text: #f4f2fb;
+    --muted: #c9c4dc;
+    --faint: #a8a3be;
+    --accent: #4c8dff;
+    --accent-hover: #78a8ff;
+    --accent-fill: #0b5ed7;
+    --accent-fill-hover: #1470e0;
+    --danger: #ff453a;
+    --ok: #30d158;
+    --warn: #ff9f0a;
+    --shadow: 0 18px 50px rgba(0, 0, 0, 0.42);
+    --app-bg:
+      radial-gradient(1100px 720px at -12% -18%, #3d2d86 0%, transparent 56%),
+      radial-gradient(900px 640px at 112% -12%, #1a3f8e 0%, transparent 52%),
+      radial-gradient(820px 540px at 70% 120%, #2a184f 0%, transparent 48%),
+      linear-gradient(180deg, #14122c 0%, #0c1022 58%, #16122e 100%);
+    --scrollbar-thumb: rgba(232, 228, 248, 0.28);
+    --scrollbar-thumb-hover: rgba(232, 228, 248, 0.46);
+    --popover-bg: rgba(38, 32, 68, 0.96);
+    --popover-border: rgba(255, 255, 255, 0.16);
 }
 
 * {
@@ -145,6 +164,95 @@ textarea {
   font-family: inherit;
 }
 
+body {
+  font-size: var(--font-size-body);
+  line-height: 1.45;
+}
+
+#root :is(a, button, input, textarea, select, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --blur: 0px;
+    --saturate: 100%;
+    --glass-bg: #f7f6fb;
+    --glass-bg-strong: #ffffff;
+    --content-bg: #f7f6fb;
+    --bubble-in: #ffffff;
+  }
+  :root[data-theme="dark"] {
+    --glass-bg: #1c163e;
+    --glass-bg-strong: #241e4a;
+    --content-bg: #16122e;
+    --bubble-in: #1c163e;
+  }
+}
+@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --glass-bg: #1c163e;
+    --glass-bg-strong: #241e4a;
+    --content-bg: #16122e;
+    --bubble-in: #1c163e;
+  }
+  .glass,
+  .shell,
+  .sidebar,
+  .composer-bar {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --text: #120f1c;
+    --muted: #3d3954;
+    --faint: #4e4a63;
+    --hairline: rgba(28, 24, 48, 0.4);
+    --accent: #0747a6;
+    --accent-hover: #0b5ed7;
+    --accent-fill: #0747a6;
+    --accent-fill-hover: #0b5ed7;
+    --glass-bg: #ffffff;
+    --content-bg: #ffffff;
+    --blur: 0px;
+  }
+  :root[data-theme="dark"] {
+    --text: #ffffff;
+    --muted: #ddd8f0;
+    --faint: #c9c4dc;
+    --hairline: rgba(255, 255, 255, 0.4);
+    --accent: #9cb9ff;
+    --glass-bg: #0c1022;
+    --content-bg: #0c1022;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --text: #ffffff;
+    --muted: #ddd8f0;
+    --faint: #c9c4dc;
+    --hairline: rgba(255, 255, 255, 0.4);
+    --accent: #9cb9ff;
+    --glass-bg: #0c1022;
+    --content-bg: #0c1022;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 .glass {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.03) 32%, transparent 58%),
@@ -168,40 +276,88 @@ textarea {
   gap: 14px; /* Gutter between sidebar and main content column. */
   border-radius: 24px;
   background: var(--app-bg);
-  border: 1px solid var(--glass-border);
+  border: 1px solid var(--hairline);
   box-shadow:
     0 28px 80px rgba(18, 10, 40, 0.32),
     inset 0 1px 0 var(--specular);
+}
+
+.shell > .sidebar.glass {
+  border-radius: 24px;
+  min-width: 0;
+}
+
+.shell > .main.glass {
+  background: var(--content-bg);
+  border: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-radius: 20px;
+  position: relative;
+}
+
+.shell[data-sidebar="hidden"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.shell[data-sidebar="hidden"] > .sidebar.glass {
+  display: none;
+}
+
+.sidebar-toggle {
+  appearance: none;
+  border: 0;
+  width: var(--control-min);
+  height: var(--control-min);
+  padding: 0;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.sidebar-toggle:hover {
+  background: var(--icon-bg-hover);
+}
+
+.sidebar-toggle svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.sidebar > .sidebar-toggle {
+  position: absolute;
+  top: 12px;
+  right: 10px;
+  z-index: 2;
+}
+
+.sidebar-toggle-float {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 5;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight);
   backdrop-filter: blur(var(--blur)) saturate(var(--saturate));
   -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--saturate));
 }
 
-.shell > .sidebar.glass,
-.shell > .main.glass {
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-.shell > .sidebar.glass {
-  border-radius: 24px 0 0 24px;
-}
-
-.shell > .main.glass {
-  border-radius: 0 24px 24px 0;
-}
-
 .sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
   padding: 22px 14px 16px;
   min-height: 0;
   overflow: hidden;
-  background: transparent;
-  border-right: 1px solid var(--hairline);
   border-top-left-radius: 24px;
   border-bottom-left-radius: 24px;
 }
@@ -490,7 +646,8 @@ textarea {
   align-items: center;
   justify-content: center;
   width: 22px;
-  height: 22px;
+  width: var(--control-min);
+  height: var(--control-min);
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -538,7 +695,8 @@ textarea {
   align-items: center;
   justify-content: center;
   width: 22px;
-  height: 22px;
+  width: var(--control-min);
+  height: var(--control-min);
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -642,8 +800,9 @@ textarea {
   background: transparent;
   color: var(--muted);
   border-radius: 9px;
+  min-height: var(--control-min);
   padding: 6px 0;
-  font-size: 12px;
+  font-size: var(--font-size-secondary);
   cursor: pointer;
 }
 
@@ -781,7 +940,7 @@ textarea {
 
 .page > h2 {
   margin: 0 0 8px;
-  font-size: 32px;
+  font-size: var(--font-size-display);
   font-weight: 650;
   letter-spacing: -0.045em;
 }
@@ -824,7 +983,7 @@ textarea {
 
 .chat-lobby-head h2 {
   margin: 0 0 8px;
-  font-size: 32px;
+  font-size: var(--font-size-display);
   font-weight: 650;
   letter-spacing: -0.045em;
 }
@@ -1115,17 +1274,18 @@ textarea {
 .btn {
   appearance: none;
   border: 0;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: white;
   border-radius: 999px;
-  padding: 9px 16px;
-  font-size: 14px;
+  min-height: var(--control-min);
+  padding: 6px 16px;
+  font-size: var(--font-size-control);
   font-weight: 600;
   cursor: pointer;
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--accent-fill-hover);
 }
 
 .btn-ghost:hover:not(:disabled),
@@ -1139,8 +1299,9 @@ textarea {
 }
 
 .btn-small {
-  padding: 6px 12px;
-  font-size: 12px;
+  min-height: var(--control-min);
+  padding: 4px 12px;
+  font-size: var(--font-size-secondary);
 }
 
 .composer-actions {
@@ -2830,10 +2991,10 @@ button.chat-call-record:hover .chat-call-record-text {
 .chat-side-note {
   margin: 0;
   width: 92px;
-  font-size: 10px;
+  font-size: var(--font-size-caption);
   line-height: 1.25;
   text-align: center;
-  color: var(--faint);
+  color: var(--muted);
 }
 .chat-bubble.burn-sealed,
 .chat-bubble.in.burn-sealed {
@@ -3077,7 +3238,7 @@ button.chat-call-record:hover .chat-call-record-text {
   overflow-wrap: anywhere;
 }
 .chat-bubble.out header {
-  color: rgba(247, 249, 255, 0.78);
+  color: rgba(247, 249, 255, 0.92);
   justify-content: flex-end;
 }
 .chat-bubble p {

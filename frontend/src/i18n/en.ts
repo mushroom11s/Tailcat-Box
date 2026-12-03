@@ -39,6 +39,8 @@ export const en = {
   navKeys: "Keys & Addresses",
   navSettings: "Settings",
   navExport: "Export config",
+  hideSidebar: "Hide sidebar",
+  showSidebar: "Show sidebar",
   fallbackChip: "In-browser fake adapter",
   theme: "Theme",
   themeSystem: "System",
