@@ -410,7 +410,7 @@ func TestShareRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(body), "fofa") || !strings.Contains(string(body), `"kind": "tailcat-box-relays"`) {
+	if strings.Contains(string(body), "fofa") || strings.Contains(string(body), "latencyMs") || !strings.Contains(string(body), `"kind": "tailcat-box-relays"`) {
 		t.Fatalf("share = %s", body)
 	}
 	if _, err := m.ExportShare(); err != nil {
@@ -425,8 +425,25 @@ func TestShareRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := other.Status()
-	if len(st.Candidates) != 1 || st.Candidates[0].Host != "1.2.3.4" || FastestRegion(st) != 900 {
+	if len(st.Candidates) != 1 || st.Candidates[0].Host != "1.2.3.4" || st.Candidates[0].LatencyMS != 0 {
 		t.Fatalf("imported = %+v", st.Candidates)
+	}
+	var dirty map[string]any
+	if err := json.Unmarshal(body, &dirty); err != nil {
+		t.Fatal(err)
+	}
+	rows := dirty["candidates"].([]any)
+	rows[0].(map[string]any)["latencyMs"] = 40
+	stale, err := json.Marshal(dirty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := New(t.TempDir(), Deps{}, Hooks{})
+	if err := kept.ImportShare(stale); err != nil {
+		t.Fatal(err)
+	}
+	if got := kept.Status().Candidates[0].LatencyMS; got != 0 {
+		t.Fatalf("imported someone else's latency %d", got)
 	}
 	if _, ok := other.Region(900); !ok {
 		t.Fatal("imported region missing")

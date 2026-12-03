@@ -5,7 +5,7 @@
 <h1 align="center">Tailcat Box <img src="docs/assets/loading-cat.gif" alt="" height="28" /></h1>
 
 <p align="center">
-  <b>Private, peer-to-peer connections between your computers. No account, no server to run, no port forwarding.</b>
+  <b>Chat, send files, and control another computer, directly between your own machines. No account, no server to run, no port forwarding.</b>
 </p>
 
 <p align="center">
@@ -26,9 +26,9 @@
 
 ---
 
-Tailcat Box (猫砂盆) is a desktop app for Windows, macOS, and Linux that connects two computers directly, wherever they are. Open the app, share a short `tc…` address or code, and you can talk, send files, reach each other's services, control another computer's screen, or open a remote shell, all from one window.
+Tailcat Box (猫砂盆) is a desktop app for Windows, macOS, and Linux. Install it on both computers, send a short `tc…` address or a code, and the other side connects. From the same window you can chat, send files, see and operate the other screen, open a service on the other network, or start a shell.
 
-It is built on [Tailscale Tailcat](https://github.com/tailscale/tailcat): connections are brokered through public DERP relays and switch to a direct path when the network allows, so neither side needs a public IP, router configuration, or an account. Tailcat Box is for developers, IT helpers, and small teams who want a quick, private link between machines without setting up a VPN or relying on a cloud service to hold their files.
+The link is built on [Tailscale Tailcat](https://github.com/tailscale/tailcat). It starts through a public relay and moves to a direct path when the network allows, so neither computer needs a public IP, a router change, or an account. It is for developers, people helping someone with a computer, and small teams who want a private connection without setting up a VPN or uploading files to a cloud drive.
 
 ## Use cases
 
