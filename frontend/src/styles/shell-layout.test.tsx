@@ -31,6 +31,19 @@ describe("shell scroll", () => {
     expect(document.querySelector(".shell")?.getAttribute("data-sidebar")).toBe("open");
   });
 
+  it("keeps page titles clear of the floating show-sidebar control", () => {
+    const floatRule = cssBlock(css, ".sidebar-toggle-float");
+    const left = Number(/left:\s*(\d+)px/.exec(floatRule)?.[1] ?? NaN);
+    const hiddenMain = css.match(
+      /\.shell\[data-sidebar="hidden"\]\s*>\s*\.main\.glass\s*\{[^}]*\}/,
+    )?.[0];
+    expect(hiddenMain).toBeTruthy();
+    const padLeft = Number(/padding-left:\s*(\d+)px/.exec(hiddenMain ?? "")?.[1] ?? NaN);
+    // Control is --control-min (28px); leave a gap so "New room" is not covered.
+    expect(left).toBeGreaterThanOrEqual(12);
+    expect(padLeft).toBeGreaterThanOrEqual(left + 28 + 10);
+  });
+
   it("resets the main pane when switching pages", async () => {
     localStorage.setItem("tailcat-locale", "en");
     const user = userEvent.setup();
